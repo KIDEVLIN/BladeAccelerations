@@ -49,6 +49,7 @@ Options
     --sensor S1..S4     use one accelerometer instead of the worst of the four. The maximum and the
                         90th percentile (count) are recomputed from that sensor's per-angle values in
                         master_angles.csv, and the clipped (square) marker means THAT sensor clipped.
+
                         The weighted 90th percentile, excess and width panels need
                         master_metrics_S4.csv: run  angle_metrics.py master_angles.csv --sensor S4  first.
     --angles PATH       master_angles.csv (default: next to master_runs.csv)
@@ -188,6 +189,8 @@ def pick_regions(df, wanted, mpath):
         raise SystemExit(f"{mpath} has no flag_<region> columns; rerun angle_metrics.py (region flags version)")
     if [w.lower() for w in wanted] == ["all"]:
         return have
+    if [w.lower() for w in wanted] == ["any"]:
+        return ["any"]
     out = []
     for w in wanted:
         name = w if w.startswith("r") else f"r{w}"
@@ -339,9 +342,12 @@ def flag_figure(df, regions, sid, args, out):
     for i, (ax, r) in enumerate(zip(axes, regions)):
         f = df[f"flag_{r}"]
         nt, nf, nu = int(f.eq(True).sum()), int(f.eq(False).sum()), int(f.isna().sum())
-        w = region_window(df, r)
-        title = (f"Peak in {w[0]:g}–{w[1]:g}° motor angle" if w else f"Peak region {r}") \
-            + (f" (S{sid})" if sid else "") \
+        w = region_window(df, r) if r != "any" else None
+        if r == "any":
+            title = "Peak in any region"
+        else:
+            title = (f"Peak in {w[0]:g}–{w[1]:g}° motor angle" if w else f"Peak region {r}")
+        title += (f" (S{sid})" if sid else "") \
             + f"\n{nt} of {nt + nf} measured runs flagged" + (f", {nu} not measured" if nu else "")
         draw(ax, df, f"flag_{r}", title, None, labels=(not args.no_labels and i == 0), ylabel=(i == 0), flag=True)
     handles = [
@@ -445,8 +451,17 @@ def main():
     regions = []
     if args.flag:
         regions = pick_regions(df, args.flag, mpath)
-        for r in regions:
-            df[f"flag_{r}"] = as_flag(df[f"flag_{r}"])
+        if regions == ["any"]:
+            names = region_names(df)
+            fl = pd.concat([as_flag(df[f"flag_{n}"]) for n in names], axis=1)
+            any_true = fl.eq(True).any(axis=1)
+            any_meas = fl.notna().any(axis=1)
+            df["flag_any"] = pd.Series(
+                np.where(any_true, True, np.where(any_meas, False, pd.NA)),
+                index=df.index).astype("boolean")
+        else:
+            for r in regions:
+                df[f"flag_{r}"] = as_flag(df[f"flag_{r}"])
 
     if args.full_only:
         keep = df["full_sweep"] == True                                              # noqa: E712
