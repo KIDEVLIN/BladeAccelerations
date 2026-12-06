@@ -51,8 +51,9 @@ Options
     --envelope-file PATH  another envelope csv (default envelopes.csv next to this script)
                         Optional csv column "group" (tunnel or full) sorts the legend into sections; without it
                         the group comes from the label ("Tunnel ..." / "Full-scale ...").
-    --colors {auto,csv} envelope colours: auto (default) = light-to-dark blue for tunnel rows ordered by EI,
-                        light-to-dark green for full-scale rows ordered by blade length; csv = the color column
+    --colors {auto,csv} envelope colours: auto (default) = cyan-to-violet for tunnel rows ordered by EI,
+                        gold-to-dark-teal for full-scale rows ordered by blade length, plus a different outline
+                        dash pattern per row; csv = the color column
     --circles           draw every run as a circle, even runs with a clipped angle (no square marker)
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
@@ -150,11 +151,15 @@ FROM_METRICS = ["excess_mean_full", "vibrating_width_deg", "nvar_p90_weighted", 
 ENVELOPE_FILE = Path(__file__).resolve().parent / "envelopes.csv"
 # Optional csv column "group": tunnel or full (inferred from a label starting "Tunnel" / "Full-scale" if absent).
 # Legend order, headings and (with --colors auto, the default) one colour family per group:
-#   tunnel rows go light -> dark blue with increasing EI (softest material lightest),
-#   full-scale rows go light -> dark green with increasing blade length L.
-GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)", cmap="Blues", sort="EI"),
-          "full": dict(title="Full scale, parked", cmap="Greens", sort="L"),
-          "other": dict(title="Other", cmap="Purples", sort="L")}
+#   tunnel rows run cyan -> blue -> violet with increasing EI (softest material first),
+#   full-scale rows run gold -> olive -> green -> dark teal with increasing blade length L.
+# Within a group the outlines also cycle through dash patterns (EDGE_STYLES) so neighbours differ by more than hue.
+GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)", sort="EI",
+                         cmap=["#17becf", "#1f78b4", "#5e3c99", "#2d004b"]),
+          "full": dict(title="Full scale, parked", sort="L",
+                       cmap=["#bfa600", "#7a9a01", "#1b9e77", "#00443a"]),
+          "other": dict(title="Other", sort="L", cmap=["#bdbdbd", "#525252"])}
+EDGE_STYLES = ["-", "--", "-.", ":", (0, (5, 1.5, 1, 1.5, 1, 1.5))]
 CLIP_MARKER = "s"       # marker of runs with a clipped angle; --circles makes it "o"
 ENVELOPES = {}          # filled by load_envelopes()
 POINT_ENVELOPE = None   # name of the row with points = 1
@@ -356,11 +361,12 @@ def draw_envelopes(ax, keys):
             i, j = np.unravel_index(np.argmax(d), d.shape)
             seg = 10 ** pts[[i, j]]
             ax.plot(seg[:, 0], seg[:, 1], color=e["color"], lw=9, alpha=0.35, solid_capstyle="round", zorder=1)
-            ax.plot(seg[:, 0], seg[:, 1], color=e["color"], lw=1.2, zorder=1)
+            ax.plot(seg[:, 0], seg[:, 1], color=e["color"], lw=1.6, ls=e.get("ls", "-"), zorder=1)
         else:
             xy = 10 ** h
             ax.fill(xy[:, 0], xy[:, 1], facecolor=e["color"], alpha=0.22, edgecolor="none", zorder=1)
-            ax.fill(xy[:, 0], xy[:, 1], facecolor="none", edgecolor=e["color"], lw=1.2, zorder=1)
+            ax.fill(xy[:, 0], xy[:, 1], facecolor="none", edgecolor=e["color"], lw=1.6, ls=e.get("ls", "-"),
+                    zorder=1)
 
 
 def group_order(keys):
@@ -376,10 +382,11 @@ def group_order(keys):
 def assign_colors(keys, mode):
     """--colors auto: one sequential colour family per group; csv: the file's colors."""
     for g, ks in group_order(keys):
-        cmap = plt.get_cmap(GROUPS[g]["cmap"])
-        pos = np.linspace(0.45, 0.95, len(ks)) if len(ks) > 1 else [0.75]
-        for k, x in zip(ks, pos):
+        cmap = matplotlib.colors.LinearSegmentedColormap.from_list(g, GROUPS[g]["cmap"])
+        pos = np.linspace(0.0, 1.0, len(ks)) if len(ks) > 1 else [0.5]
+        for i, (k, x) in enumerate(zip(ks, pos)):
             ENVELOPES[k]["color"] = matplotlib.colors.to_hex(cmap(x)) if mode == "auto" else ENVELOPES[k]["color_csv"]
+            ENVELOPES[k]["ls"] = EDGE_STYLES[i % len(EDGE_STYLES)]
 
 
 def short_label(e):
@@ -403,7 +410,8 @@ def legend_with_groups(ax, point_handles, keys, **kw):
         handles += [heading(" "), heading(GROUPS[g]["title"])]
         heads.append(GROUPS[g]["title"])
         handles += [Patch(facecolor=matplotlib.colors.to_rgba(ENVELOPES[k]["color"], 0.3),
-                          edgecolor=ENVELOPES[k]["color"], label=short_label(ENVELOPES[k])) for k in ks]
+                          edgecolor=ENVELOPES[k]["color"], linewidth=1.6, linestyle=ENVELOPES[k].get("ls", "-"),
+                          label=short_label(ENVELOPES[k])) for k in ks]
     if not keys:
         handles, heads = list(point_handles), []
     leg = ax.legend(handles=handles, **kw)
