@@ -49,6 +49,11 @@ Options
                         (the row with points = 1: c and EI at 75% span, blade length L) so points and regions
                         use the same Re and Ca_e; the axes widen to fit every region.
     --envelope-file PATH  another envelope csv (default envelopes.csv next to this script)
+                        Optional csv column "group" (tunnel or full) sorts the legend into sections; without it
+                        the group comes from the label ("Tunnel ..." / "Full-scale ...").
+    --colors {auto,csv} envelope colours: auto (default) = light-to-dark blue for tunnel rows ordered by EI,
+                        light-to-dark green for full-scale rows ordered by blade length; csv = the color column
+    --circles           draw every run as a circle, even runs with a clipped angle (no square marker)
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
                         weighted: each angle counts by the span of motor angle it represents
@@ -143,6 +148,14 @@ FROM_METRICS = ["excess_mean_full", "vibrating_width_deg", "nvar_p90_weighted", 
 # hull of the box corners (a line when only one quantity varies).
 # --------------------------------------------------
 ENVELOPE_FILE = Path(__file__).resolve().parent / "envelopes.csv"
+# Optional csv column "group": tunnel or full (inferred from a label starting "Tunnel" / "Full-scale" if absent).
+# Legend order, headings and (with --colors auto, the default) one colour family per group:
+#   tunnel rows go light -> dark blue with increasing EI (softest material lightest),
+#   full-scale rows go light -> dark green with increasing blade length L.
+GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)", cmap="Blues", sort="EI"),
+          "full": dict(title="Full scale, parked", cmap="Greens", sort="L"),
+          "other": dict(title="Other", cmap="Purples", sort="L")}
+CLIP_MARKER = "s"       # marker of runs with a clipped angle; --circles makes it "o"
 ENVELOPES = {}          # filled by load_envelopes()
 POINT_ENVELOPE = None   # name of the row with points = 1
 # Chord that extract_run_summary.py used for reynolds_number (its DEFAULTS chord_avg_m). Viscosity is not
@@ -267,7 +280,12 @@ def load_envelopes(path):
     for _, r in t.iterrows():
         name = str(r["name"]).strip()
         try:
-            e = dict(label=str(r["label"]), color=str(r["color"]).strip(),
+            g = str(r["group"]).strip().lower() if "group" in t.columns and pd.notna(r["group"]) else ""
+            lab = str(r["label"])
+            if g not in GROUPS:
+                g = ("full" if re.match(r"(?i)full[- ]?scale", lab) else
+                     "tunnel" if re.match(r"(?i)tunnel", lab) else "other")
+            e = dict(label=lab, group=g, color=str(r["color"]).strip(), color_csv=str(r["color"]).strip(),
                      L=float(r["L"]), c=float(r["c"]),
                      **{q: (float(r[f"{q}_min"]), float(r[f"{q}_max"])) for q in ("rho", "U", "mu", "EI")})
         except ValueError as err:
@@ -345,9 +363,54 @@ def draw_envelopes(ax, keys):
             ax.fill(xy[:, 0], xy[:, 1], facecolor="none", edgecolor=e["color"], lw=1.2, zorder=1)
 
 
-def envelope_handles(keys):
-    return [Patch(facecolor=matplotlib.colors.to_rgba(ENVELOPES[k]["color"], 0.3),
-                  edgecolor=ENVELOPES[k]["color"], label=ENVELOPES[k]["label"]) for k in keys]
+def group_order(keys):
+    """Envelope names grouped (tunnel, full, other) and sorted within each group by EI or L."""
+    out = []
+    for g, spec in GROUPS.items():
+        ks = [k for k in keys if ENVELOPES[k]["group"] == g]
+        val = (lambda k: np.sqrt(np.prod(ENVELOPES[k]["EI"]))) if spec["sort"] == "EI" else (lambda k: ENVELOPES[k]["L"])
+        out.append((g, sorted(ks, key=val)))
+    return [(g, ks) for g, ks in out if ks]
+
+
+def assign_colors(keys, mode):
+    """--colors auto: one sequential colour family per group; csv: the file's colors."""
+    for g, ks in group_order(keys):
+        cmap = plt.get_cmap(GROUPS[g]["cmap"])
+        pos = np.linspace(0.45, 0.95, len(ks)) if len(ks) > 1 else [0.75]
+        for k, x in zip(ks, pos):
+            ENVELOPES[k]["color"] = matplotlib.colors.to_hex(cmap(x)) if mode == "auto" else ENVELOPES[k]["color_csv"]
+
+
+def short_label(e):
+    """Drop the group word from the label, since the legend heading already says it."""
+    lab = e["label"]
+    if e["group"] == "tunnel":
+        lab = re.sub(r"(?i)^tunnel[,:]?\s*", "", lab)
+    elif e["group"] == "full":
+        lab = re.sub(r"(?i),?\s*parked\s*$", "", re.sub(r"(?i)^full[- ]?scale[,:]?\s*", "", lab))
+    return lab[:1].upper() + lab[1:] if lab else e["label"]
+
+
+def heading(text):
+    return Line2D([], [], ls="", marker="", label=text)
+
+
+def legend_with_groups(ax, point_handles, keys, **kw):
+    """Legend in sections: measured runs, then each envelope group under a bold heading."""
+    handles, heads = [heading("Measured runs")] + list(point_handles), ["Measured runs"]
+    for g, ks in group_order(keys):
+        handles += [heading(" "), heading(GROUPS[g]["title"])]
+        heads.append(GROUPS[g]["title"])
+        handles += [Patch(facecolor=matplotlib.colors.to_rgba(ENVELOPES[k]["color"], 0.3),
+                          edgecolor=ENVELOPES[k]["color"], label=short_label(ENVELOPES[k])) for k in ks]
+    if not keys:
+        handles, heads = list(point_handles), []
+    leg = ax.legend(handles=handles, **kw)
+    for txt in leg.get_texts():
+        if txt.get_text() in heads:
+            txt.set_fontweight("bold")
+    return leg
 
 
 def condition_labels(df):
@@ -372,7 +435,7 @@ def condition_labels(df):
 def draw_flags(ax, df, col, size=150):
     """Categorical markers: peak (orange), no peak (grey), region not measured (hollow, dashed)."""
     f = df[col]
-    for clipped, marker in ((False, "o"), (True, "s")):
+    for clipped, marker in ((False, "o"), (True, CLIP_MARKER)):
         sel = (df["clipped"] == clipped).to_numpy()
         for mask, fc in ((f.eq(False), FLAG_FALSE), (f.eq(True), FLAG_TRUE)):      # peak drawn on top
             d = df[sel & mask.fillna(False).to_numpy(bool)]
@@ -393,7 +456,7 @@ def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=Fal
         draw_envelopes(ax, envelopes)
     if flag:
         draw_flags(ax, df, metric)
-    for clipped, marker, size in (() if flag else ((False, "o", 150), (True, "s", 150))):
+    for clipped, marker, size in (() if flag else ((False, "o", 150), (True, CLIP_MARKER, 150))):
         d = df[(df["clipped"] == clipped)].dropna(subset=[metric])
         if len(d):
             ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], c=d[metric], cmap=CMAP,
@@ -516,13 +579,13 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
         handles.append(Line2D([], [], marker="o", ls="", ms=9, mfc="none", mec=MUTED, mew=1.2,
                               label="region(s) not measured, no peak in the rest" if combined
                               else "region not measured"))
-    if df["clipped"].any():
+    if df["clipped"].any() and CLIP_MARKER != "o":
         handles.append(Line2D([], [], marker="s", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7,
                               label=f"square: ≥1 angle with {'S%d ' % sid if sid else ''}clipped (variance is a lower bound)"))
     leg_kw = dict(frameon=False, fontsize=fs(8.5), labelcolor=INK)
     if envelopes:
-        axes[-1].legend(handles=handles + envelope_handles(envelopes), loc="upper left",
-                        bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0, **leg_kw)
+        legend_with_groups(axes[-1], handles, envelopes, loc="upper left",
+                           bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0, **leg_kw)
     else:
         axes[0].legend(handles=handles, loc="upper left", **leg_kw)
     if not args.no_labels:
@@ -574,6 +637,11 @@ def main():
                          "panels; 'any' = one panel, colored if any region (all, or the ones listed after it) peaks")
     ap.add_argument("--envelope", nargs="*", metavar="NAME",
                     help="shade operating envelopes from the envelope file; no names = every row with show = 1")
+    ap.add_argument("--colors", choices=["auto", "csv"], default="auto",
+                    help="envelope colours: auto = blue family for tunnel rows, green for full scale (default); "
+                         "csv = the color column of the envelope file")
+    ap.add_argument("--circles", action="store_true",
+                    help="draw every run as a circle (no square marker for runs with a clipped angle)")
     ap.add_argument("--envelope-file", default=str(ENVELOPE_FILE),
                     help="csv of envelopes (default: envelopes.csv next to this script)")
     ap.add_argument("--p90", choices=["count", "weighted"], default="count")
@@ -586,6 +654,9 @@ def main():
     ap.set_defaults(transparent=False)          # this script: opaque background unless --transparent
     args = ap.parse_args()
     args.no_labels = not args.labels
+    if args.circles:
+        global CLIP_MARKER
+        CLIP_MARKER = "o"
     apply_style(args)
 
     panels = ["max", "p90"] if args.panels == "both" else [p.strip() for p in args.panels.split(",") if p.strip()]
@@ -626,6 +697,7 @@ def main():
     if args.envelope is not None:
         shown = load_envelopes(args.envelope_file)
         envelopes = list(args.envelope) or shown
+        assign_colors(list(ENVELOPES), args.colors)
         bad_env = [e for e in envelopes if e not in ENVELOPES]
         if bad_env:
             raise SystemExit(f"--envelope {bad_env}: not in {args.envelope_file} {list(ENVELOPES)}")
@@ -704,13 +776,14 @@ def main():
         Line2D([], [], marker="o", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7, label="no clipped angles"),
         Line2D([], [], marker="s", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7,
                label=(f"≥1 angle with S{sid} clipped" if sid else "≥1 clipped angle") + " (value is a lower bound)"),
-    ]
+    ] if CLIP_MARKER != "o" else []
     if any(METRICS[p]["kind"] in ("excess", "width") for p in panels) and "full_sweep" in df.columns \
             and (df["full_sweep"] == False).any():                                   # noqa: E712
         handles.append(Line2D([], [], marker="o", ls="", ms=11, mfc="none", mec=MUTED, mew=1.0,
                               label="partial sweep (value is a lower bound)"))
-    axes[0].legend(handles=handles + envelope_handles(envelopes), loc="upper left", frameon=False,
-                   fontsize=fs(8.5), labelcolor=INK)
+    if handles or envelopes:
+        legend_with_groups(axes[0], handles, envelopes, loc="upper left", frameon=False,
+                           fontsize=fs(8.5), labelcolor=INK)
 
     if not args.no_labels:
         place_labels(fig, axes[0])
