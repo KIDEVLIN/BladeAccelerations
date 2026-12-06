@@ -557,8 +557,6 @@ def place_labels(fig, ax):
 def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
     """One design-space panel per region, points colored by that region's peak flag (no colorbar).
     regions == ["any"] with combined = the source regions draws one panel of the any-region flag."""
-    have_thr = {"threshold", "baseline"} <= set(df.columns)
-    k = float((df["threshold"] / df["baseline"]).median()) if have_thr else 10.0
     n = len(regions)
     fig, axes = plt.subplots(1, n, figsize=(6.6 * n + (4.2 if envelopes else 0.0), 6.4), sharex=True, sharey=True,
                              facecolor=SURFACE, constrained_layout=True, squeeze=False)
@@ -581,8 +579,7 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
              envelopes=envelopes)
     handles = [
         Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_TRUE, mec=INK, mew=0.7,
-               label=("peak in at least one region" if combined else "peak")
-               + f" (max in window ≥ {k:g} × baseline)"),
+               label="peak in at least one region" if combined else "peak"),
         Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_FALSE, mec=INK, mew=0.7,
                label="no peak in any region" if combined else "no peak"),
     ]
