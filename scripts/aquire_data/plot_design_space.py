@@ -44,10 +44,11 @@ Options
                         none of the measured ones peaks. "--flag any 170 210" combines only those regions.
     --envelope [NAME ...]
                         shade operating envelopes on any figure: full-scale parked turbine and the tunnel with
-                        each blade material. Ranges live in ENVELOPES at the top of this file (no names = all
-                        of them). The measured points are then recomputed with the POINT_ENVELOPE definitions
-                        (c and EI at 75% span, blade length L) so points and regions use the same Re and Ca_e;
-                        the axes widen to fit every region.
+                        each blade material. Ranges live in envelopes.csv next to this script (one row per
+                        region; add rows to try materials). No names = every row with show = 1. The measured points are then recomputed with the POINT_ENVELOPE definitions
+                        (the row with points = 1: c and EI at 75% span, blade length L) so points and regions
+                        use the same Re and Ca_e; the axes widen to fit every region.
+    --envelope-file PATH  another envelope csv (default envelopes.csv next to this script)
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
                         weighted: each angle counts by the span of motor angle it represents
@@ -64,8 +65,8 @@ Options
                         master_metrics_S4.csv: run  angle_metrics.py master_angles.csv --sensor S4  first.
     --angles PATH       master_angles.csv (default: next to master_runs.csv)
     --metrics PATH      master_metrics.csv (default: next to master_runs.csv; master_metrics_S4.csv with --sensor S4)
-    --no-labels         hide the dataset names (e.g. 390/300)
-    --transparent / --no-transparent   PNG background: transparent (default) or the off-white of earlier versions.
+    --labels / --no-labels   show the dataset names (e.g. 390/300); default: hidden
+    --transparent / --no-transparent   PNG background: off-white (default, --no-transparent) or transparent.
                            The text and lines are dark, so a transparent PNG belongs on a light slide background
     --box / --no-box       frame all four sides of the plot (default: box)
     --fontsize N           base font size in points (default 10). Axis labels and ticks use it; titles, legends and
@@ -130,25 +131,20 @@ FROM_METRICS = ["excess_mean_full", "vibrating_width_deg", "nvar_p90_weighted", 
                 "baseline", "baseline_reliable", "threshold"]
 
 # --------------------------------------------------
-# Operating envelopes (--envelope). Edit these before a run.
+# Operating envelopes (--envelope) are read from envelopes.csv (next to this script, or --envelope-file).
 #   Re = rho U c / mu,   Ca_e = rho U^2 L^4 / (EI)      (c and EI at 75% span, L = blade length)
-# Each (min, max) pair is a range; a pair with equal values is a fixed number. The shaded region is
-# the exact image of the rho x U x mu x EI box: on log-log axes it is the convex hull of the box corners.
+# One row per region. Columns:
+#   name, label, color      short name for --envelope, legend text, matplotlib color
+#   show                    1 = drawn by a bare --envelope, 0 = only when named
+#   points                  1 on exactly one row: the measured points are recomputed with its c, L, EI
+#   rho_min/max, U_min/max, mu_min/max, EI_min/max   ranges (equal min and max = a fixed value)
+#   L, c                    blade length and 75%-span chord (m)
+# The shaded region is the exact image of the rho x U x mu x EI box: on log-log axes it is the convex
+# hull of the box corners (a line when only one quantity varies).
 # --------------------------------------------------
-ENVELOPES = {
-    "full": dict(label="Full-scale DTU 10MW RWT, parked", color="#009e73",
-                 rho=(1.22, 1.22), U=(5.0, 20.0), EI=(1.33e9, 1.33e9), L=89.0, c=3.3,
-                 mu=(1.80e-5, 1.80e-5)),
-    "resin": dict(label="Tunnel, Formlabs Rigid 4K resin blade", color="#56b4e9",
-                  rho=(1.22, 240.0), U=(2.0, 7.5), EI=(2.48e-1, 2.48e-1), L=0.2996633, c=0.011111111,
-                  mu=(1.80e-5, 2.43e-5)),
-    "brass": dict(label="Tunnel, brass blade (same geometry)", color="#e69f00",
-                  rho=(1.22, 240.0), U=(2.0, 7.5), EI=(6.04, 6.04), L=0.2996633, c=0.011111111,
-                  mu=(1.80e-5, 2.43e-5)),
-}
-# With --envelope, the measured points are recomputed with this envelope's c, L and EI so they use the
-# same definitions as the shaded regions (the tested blade is the resin one).
-POINT_ENVELOPE = "resin"
+ENVELOPE_FILE = Path(__file__).resolve().parent / "envelopes.csv"
+ENVELOPES = {}          # filled by load_envelopes()
+POINT_ENVELOPE = None   # name of the row with points = 1
 # Chord that extract_run_summary.py used for reynolds_number (its DEFAULTS chord_avg_m). Viscosity is not
 # stored in master_runs.csv, so Re is rescaled: Re_new = Re_old * c / EXTRACT_CHORD_M.
 EXTRACT_CHORD_M = 0.0138
@@ -252,6 +248,42 @@ def any_flag(df, regions):
     out[f.eq(False).all(axis=1)] = False
     out[f.eq(True).any(axis=1)] = True
     return out
+
+
+def load_envelopes(path):
+    """Fill ENVELOPES / POINT_ENVELOPE from the csv; returns the names with show = 1."""
+    global POINT_ENVELOPE
+    path = Path(path)
+    if not path.exists():
+        raise SystemExit(f"envelope file {path} not found (pass --envelope-file)")
+    t = pd.read_csv(path, skipinitialspace=True).dropna(how="all")
+    need = ["name", "label", "color", "rho_min", "rho_max", "U_min", "U_max", "mu_min", "mu_max",
+            "EI_min", "EI_max", "L", "c"]
+    miss = [c for c in need if c not in t.columns]
+    if miss:
+        raise SystemExit(f"{path} is missing columns: {miss}")
+    ENVELOPES.clear()
+    shown, point_rows = [], []
+    for _, r in t.iterrows():
+        name = str(r["name"]).strip()
+        try:
+            e = dict(label=str(r["label"]), color=str(r["color"]).strip(),
+                     L=float(r["L"]), c=float(r["c"]),
+                     **{q: (float(r[f"{q}_min"]), float(r[f"{q}_max"])) for q in ("rho", "U", "mu", "EI")})
+        except ValueError as err:
+            raise SystemExit(f"{path}, row {name!r}: {err}")
+        vals = [e["L"], e["c"], *e["rho"], *e["U"], *e["mu"], *e["EI"]]
+        if not all(np.isfinite(v) and v > 0 for v in vals):
+            raise SystemExit(f"{path}, row {name!r}: every number must be positive")
+        ENVELOPES[name] = e
+        if int(r.get("show", 1) if pd.notna(r.get("show", 1)) else 1):
+            shown.append(name)
+        if pd.notna(r.get("points", 0)) and int(r.get("points", 0)):
+            point_rows.append(name)
+    if len(point_rows) != 1:
+        raise SystemExit(f"{path}: set points = 1 on exactly one row (the tested blade); got {point_rows or 'none'}")
+    POINT_ENVELOPE = point_rows[0]
+    return shown
 
 
 def rescale_points(df, key):
@@ -541,14 +573,19 @@ def main():
                     help="plot the peak flag of these regions (e.g. 170 or r170; 'all') instead of the metric "
                          "panels; 'any' = one panel, colored if any region (all, or the ones listed after it) peaks")
     ap.add_argument("--envelope", nargs="*", metavar="NAME",
-                    help=f"shade operating envelopes from ENVELOPES ({', '.join(ENVELOPES)}); no names = all")
+                    help="shade operating envelopes from the envelope file; no names = every row with show = 1")
+    ap.add_argument("--envelope-file", default=str(ENVELOPE_FILE),
+                    help="csv of envelopes (default: envelopes.csv next to this script)")
     ap.add_argument("--p90", choices=["count", "weighted"], default="count")
     ap.add_argument("--cbar", choices=["log", "linear"], default="log")
     ap.add_argument("--separate-cbars", action="store_true")
     ap.add_argument("--full-only", action="store_true", help="plot only full-sweep runs")
-    ap.add_argument("--no-labels", action="store_true", help="hide dataset names")
+    ap.add_argument("--labels", action=argparse.BooleanOptionalAction, default=False,
+                    help="show dataset names (e.g. 390/300); default off")
     add_style_args(ap)
+    ap.set_defaults(transparent=False)          # this script: opaque background unless --transparent
     args = ap.parse_args()
+    args.no_labels = not args.labels
     apply_style(args)
 
     panels = ["max", "p90"] if args.panels == "both" else [p.strip() for p in args.panels.split(",") if p.strip()]
@@ -587,10 +624,11 @@ def main():
 
     envelopes = []
     if args.envelope is not None:
-        envelopes = list(args.envelope) or list(ENVELOPES)
+        shown = load_envelopes(args.envelope_file)
+        envelopes = list(args.envelope) or shown
         bad_env = [e for e in envelopes if e not in ENVELOPES]
         if bad_env:
-            raise SystemExit(f"--envelope {bad_env}: not in ENVELOPES {list(ENVELOPES)}")
+            raise SystemExit(f"--envelope {bad_env}: not in {args.envelope_file} {list(ENVELOPES)}")
         if not {"density_kg_m3", "velocity_m_s"} <= set(df.columns):
             raise SystemExit(f"--envelope needs density_kg_m3 and velocity_m_s in {src}")
         df = rescale_points(df, POINT_ENVELOPE)

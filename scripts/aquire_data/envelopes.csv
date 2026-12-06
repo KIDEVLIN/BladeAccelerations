@@ -1,0 +1,4 @@
+name,label,color,show,points,rho_min,rho_max,U_min,U_max,mu_min,mu_max,EI_min,EI_max,L,c
+full,"Full-scale DTU 10MW RWT, parked",#009e73,1,0,1.22,1.22,5,20,1.80E-05,1.80E-05,1.33E+09,1.33E+09,89,3.3
+resin,"Tunnel, Formlabs Rigid 4K resin blade",#56b4e9,1,1,1.22,240,2,7.5,1.80E-05,2.43E-05,2.48E-01,2.48E-01,0.2996633,0.011111111
+brass,"Tunnel, brass blade (same geometry)",#e69f00,1,0,1.22,240,2,7.5,1.80E-05,2.43E-05,6.04E+00,6.04E+00,0.2996633,0.011111111
