@@ -21,6 +21,8 @@ Usage (from scripts/aquire_data):
     python plot_design_space.py Production_summaries/master_runs.csv --sensor S4 --panels p90,excess
     python plot_design_space.py Production_summaries/master_runs.csv --sensor S4 --flag 170        # one peak region
     python plot_design_space.py Production_summaries/master_runs.csv --sensor S4 --flag all        # one panel per region
+    python plot_design_space.py Production_summaries/master_runs.csv --sensor S4 --flag any --envelope   # one panel + envelopes
+    python plot_design_space.py Production_summaries/master_runs.csv --flag any 170 210 --envelope full resin
 
 Options
     --panels LIST       comma-separated metrics, one panel each (default max,p90; "both" = max,p90)
@@ -37,6 +39,15 @@ Options
                         or centre angle from angle_metrics.py (r170 or 170), or "all". Needs
                         master_metrics.csv (master_metrics_S4.csv with --sensor S4) from angle_metrics.py,
                         which sets the windows, the baseline and k.
+                        "--flag any" draws ONE panel instead: colored if any region peaks, grey if every
+                        region was measured with no peak, hollow dashed if some region was not measured and
+                        none of the measured ones peaks. "--flag any 170 210" combines only those regions.
+    --envelope [NAME ...]
+                        shade operating envelopes on any figure: full-scale parked turbine and the tunnel with
+                        each blade material. Ranges live in ENVELOPES at the top of this file (no names = all
+                        of them). The measured points are then recomputed with the POINT_ENVELOPE definitions
+                        (c and EI at 75% span, blade length L) so points and regions use the same Re and Ca_e;
+                        the axes widen to fit every region.
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
                         weighted: each angle counts by the span of motor angle it represents
@@ -90,6 +101,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt                                  # noqa: E402
 from matplotlib.colors import LogNorm, Normalize                 # noqa: E402
 from matplotlib.lines import Line2D                              # noqa: E402
+from matplotlib.patches import Patch                             # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from plot_angle_sweep import add_style_args, apply_style, frame, fs   # noqa: E402
@@ -116,6 +128,30 @@ FLAG_TRUE, FLAG_FALSE = "#d55e00", "#dcdbd6"     # peak (vermillion) vs no peak 
 REGION_COL = re.compile(r"^(flag|max|angle|ratio)_(r-?\d+)$")
 FROM_METRICS = ["excess_mean_full", "vibrating_width_deg", "nvar_p90_weighted", "full_sweep",
                 "baseline", "baseline_reliable", "threshold"]
+
+# --------------------------------------------------
+# Operating envelopes (--envelope). Edit these before a run.
+#   Re = rho U c / mu,   Ca_e = rho U^2 L^4 / (EI)      (c and EI at 75% span, L = blade length)
+# Each (min, max) pair is a range; a pair with equal values is a fixed number. The shaded region is
+# the exact image of the rho x U x mu x EI box: on log-log axes it is the convex hull of the box corners.
+# --------------------------------------------------
+ENVELOPES = {
+    "full": dict(label="Full-scale DTU 10MW RWT, parked", color="#009e73",
+                 rho=(1.22, 1.22), U=(5.0, 20.0), EI=(1.33e9, 1.33e9), L=89.0, c=3.3,
+                 mu=(1.80e-5, 1.80e-5)),
+    "resin": dict(label="Tunnel, Formlabs Rigid 4K resin blade", color="#56b4e9",
+                  rho=(1.22, 240.0), U=(2.0, 7.5), EI=(2.48e-1, 2.48e-1), L=0.2996633, c=0.011111111,
+                  mu=(1.80e-5, 2.43e-5)),
+    "brass": dict(label="Tunnel, brass blade (same geometry)", color="#e69f00",
+                  rho=(1.22, 240.0), U=(2.0, 7.5), EI=(6.04, 6.04), L=0.2996633, c=0.011111111,
+                  mu=(1.80e-5, 2.43e-5)),
+}
+# With --envelope, the measured points are recomputed with this envelope's c, L and EI so they use the
+# same definitions as the shaded regions (the tested blade is the resin one).
+POINT_ENVELOPE = "resin"
+# Chord that extract_run_summary.py used for reynolds_number (its DEFAULTS chord_avg_m). Viscosity is not
+# stored in master_runs.csv, so Re is rescaled: Re_new = Re_old * c / EXTRACT_CHORD_M.
+EXTRACT_CHORD_M = 0.0138
 
 
 # --------------------------------------------------
@@ -209,6 +245,79 @@ def region_window(df, name):
     return None
 
 
+def any_flag(df, regions):
+    """True if any region is True; False if every region was measured and is False; <NA> otherwise."""
+    f = pd.concat([df[f"flag_{r}"] for r in regions], axis=1)
+    out = pd.Series(pd.NA, index=df.index, dtype="boolean")
+    out[f.eq(False).all(axis=1)] = False
+    out[f.eq(True).any(axis=1)] = True
+    return out
+
+
+def rescale_points(df, key):
+    """Recompute Re and Ca_e of the measured points with an envelope's c, L and EI."""
+    e = ENVELOPES[key]
+    ei = float(np.sqrt(e["EI"][0] * e["EI"][1]))
+    df["reynolds_number"] = df["reynolds_number"] * e["c"] / EXTRACT_CHORD_M
+    df["cauchy_edgewise"] = df["density_kg_m3"] * df["velocity_m_s"] ** 2 * e["L"] ** 4 / ei
+    print(f"--envelope: points recomputed with the '{key}' definitions (c = {e['c']:g} m, L = {e['L']:g} m, "
+          f"EI = {ei:g} N m^2; Re rescaled from the extracted chord {EXTRACT_CHORD_M:g} m)")
+    return df
+
+
+def envelope_logpoints(e):
+    """(log Re, log Ca) of every corner of the rho x U x mu x EI box."""
+    pts = []
+    for rho in e["rho"]:
+        for U in e["U"]:
+            for mu in e["mu"]:
+                for EI in e["EI"]:
+                    pts.append((np.log10(rho * U * e["c"] / mu), np.log10(rho * U ** 2 * e["L"] ** 4 / EI)))
+    return np.unique(np.round(np.array(pts), 12), axis=0)
+
+
+def hull(p):
+    """Convex hull (monotone chain), counter-clockwise."""
+    p = sorted(map(tuple, p))
+    if len(p) < 3:
+        return np.array(p)
+
+    def half(pts):
+        h = []
+        for q in pts:
+            while len(h) >= 2 and ((h[-1][0] - h[-2][0]) * (q[1] - h[-2][1])
+                                   - (h[-1][1] - h[-2][1]) * (q[0] - h[-2][0])) <= 0:
+                h.pop()
+            h.append(q)
+        return h
+    lo, up = half(p), half(p[::-1])
+    return np.array(lo[:-1] + up[:-1])
+
+
+def draw_envelopes(ax, keys):
+    for k in keys:
+        e = ENVELOPES[k]
+        h = hull(envelope_logpoints(e))
+        area = 0.0 if len(h) < 3 else 0.5 * abs(np.dot(h[:, 0], np.roll(h[:, 1], 1))
+                                                 - np.dot(h[:, 1], np.roll(h[:, 0], 1)))
+        if area < 1e-6:                            # only one quantity varies: the region is a line
+            pts = envelope_logpoints(e)
+            d = ((pts[:, None, :] - pts[None, :, :]) ** 2).sum(-1)
+            i, j = np.unravel_index(np.argmax(d), d.shape)
+            seg = 10 ** pts[[i, j]]
+            ax.plot(seg[:, 0], seg[:, 1], color=e["color"], lw=9, alpha=0.35, solid_capstyle="round", zorder=1)
+            ax.plot(seg[:, 0], seg[:, 1], color=e["color"], lw=1.2, zorder=1)
+        else:
+            xy = 10 ** h
+            ax.fill(xy[:, 0], xy[:, 1], facecolor=e["color"], alpha=0.22, edgecolor="none", zorder=1)
+            ax.fill(xy[:, 0], xy[:, 1], facecolor="none", edgecolor=e["color"], lw=1.2, zorder=1)
+
+
+def envelope_handles(keys):
+    return [Patch(facecolor=matplotlib.colors.to_rgba(ENVELOPES[k]["color"], 0.3),
+                  edgecolor=ENVELOPES[k]["color"], label=ENVELOPES[k]["label"]) for k in keys]
+
+
 def condition_labels(df):
     out = []
     for cond, g in df.groupby("cond", sort=False):
@@ -246,7 +355,10 @@ def draw_flags(ax, df, col, size=150):
                        edgecolor=MUTED, linewidth=1.2, linestyle=(0, (2.5, 2)), zorder=3)
 
 
-def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=False, flag=False):
+def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=False, flag=False,
+         envelopes=()):
+    if envelopes:
+        draw_envelopes(ax, envelopes)
     if flag:
         draw_flags(ax, df, metric)
     for clipped, marker, size in (() if flag else ((False, "o", 150), (True, "s", 150))):
@@ -267,14 +379,22 @@ def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=Fal
     ax._points = df[["reynolds_number", "cauchy_edgewise"]].to_numpy()
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlim(df["reynolds_number"].min() / 1.25, df["reynolds_number"].max() * 1.9)
-    ax.set_ylim(df["cauchy_edgewise"].min() / 1.5, df["cauchy_edgewise"].max() * 1.7)
-    ax.set_xlabel(r"$Re=\rho U \bar{c}/\mu$", color=INK)
-    if ylabel:
-        ax.set_ylabel(r"$Ca_e=\rho U^2 b^4/B_e$", color=INK)
-    ticks = [6e4, 1e5, 1.5e5, 2e5, 3e5]
-    ax.set_xticks(ticks)
-    ax.set_xticklabels([f"{t:,.0f}" for t in ticks])
+    if envelopes:
+        lp = np.vstack([np.log10(ax._points)] + [envelope_logpoints(ENVELOPES[k]) for k in envelopes])
+        ax.set_xlim(10 ** lp[:, 0].min() / 1.6, 10 ** lp[:, 0].max() * 1.9)
+        ax.set_ylim(10 ** lp[:, 1].min() / 1.8, 10 ** lp[:, 1].max() * 2.5)
+        ax.set_xlabel(r"$Re=\rho U c_{75}/\mu$", color=INK)
+        if ylabel:
+            ax.set_ylabel(r"$Ca_e=\rho U^2 L^4/(EI)_{75}$", color=INK)
+    else:
+        ax.set_xlim(df["reynolds_number"].min() / 1.25, df["reynolds_number"].max() * 1.9)
+        ax.set_ylim(df["cauchy_edgewise"].min() / 1.5, df["cauchy_edgewise"].max() * 1.7)
+        ax.set_xlabel(r"$Re=\rho U \bar{c}/\mu$", color=INK)
+        if ylabel:
+            ax.set_ylabel(r"$Ca_e=\rho U^2 b^4/B_e$", color=INK)
+        ticks = [6e4, 1e5, 1.5e5, 2e5, 3e5]
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([f"{t:,.0f}" for t in ticks])
     ax.minorticks_off()
     ax.tick_params(labelleft=True)
     ax.set_title(title, loc="left", fontsize=fs(11), color=INK)
@@ -328,49 +448,69 @@ def place_labels(fig, ax):
         placed.append(best)
 
 
-def flag_figure(df, regions, sid, args, out):
-    """One design-space panel per region, points colored by that region's peak flag (no colorbar)."""
+def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
+    """One design-space panel per region, points colored by that region's peak flag (no colorbar).
+    regions == ["any"] with combined = the source regions draws one panel of the any-region flag."""
     have_thr = {"threshold", "baseline"} <= set(df.columns)
     k = float((df["threshold"] / df["baseline"]).median()) if have_thr else 10.0
     n = len(regions)
-    fig, axes = plt.subplots(1, n, figsize=(6.6 * n, 6.4), sharex=True, sharey=True, facecolor=SURFACE,
-                             constrained_layout=True, squeeze=False)
+    fig, axes = plt.subplots(1, n, figsize=(6.6 * n + (4.2 if envelopes else 0.0), 6.4), sharex=True, sharey=True,
+                             facecolor=SURFACE, constrained_layout=True, squeeze=False)
     axes = list(axes[0])
     for i, (ax, r) in enumerate(zip(axes, regions)):
         f = df[f"flag_{r}"]
         nt, nf, nu = int(f.eq(True).sum()), int(f.eq(False).sum()), int(f.isna().sum())
-        w = region_window(df, r)
-        title = (f"Peak in {w[0]:g}–{w[1]:g}° motor angle" if w else f"Peak region {r}") \
-            + (f" (S{sid})" if sid else "") \
-            + f"\n{nt} of {nt + nf} measured runs flagged" + (f", {nu} not measured" if nu else "")
-        draw(ax, df, f"flag_{r}", title, None, labels=(not args.no_labels and i == 0), ylabel=(i == 0), flag=True)
+        if r == "any":
+            wins = [region_window(df, c) for c in combined]
+            head = "Peak in any region (" + ", ".join(
+                f"{w[0]:g}–{w[1]:g}°" if w else c for w, c in zip(wins, combined)) + " motor angle)"
+            unmeasured = "not all regions measured, none flagged"
+        else:
+            w = region_window(df, r)
+            head = f"Peak in {w[0]:g}–{w[1]:g}° motor angle" if w else f"Peak region {r}"
+            unmeasured = "not measured"
+        title = head + (f" (S{sid})" if sid else "") \
+            + f"\n{nt} of {nt + nf} measured runs flagged" + (f", {nu} {unmeasured}" if nu else "")
+        draw(ax, df, f"flag_{r}", title, None, labels=(not args.no_labels and i == 0), ylabel=(i == 0), flag=True,
+             envelopes=envelopes)
     handles = [
         Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_TRUE, mec=INK, mew=0.7,
-               label=f"peak (max in window ≥ {k:g} × baseline)"),
-        Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_FALSE, mec=INK, mew=0.7, label="no peak"),
+               label=("peak in at least one region" if combined else "peak")
+               + f" (max in window ≥ {k:g} × baseline)"),
+        Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_FALSE, mec=INK, mew=0.7,
+               label="no peak in any region" if combined else "no peak"),
     ]
     if any(df[f"flag_{r}"].isna().any() for r in regions):
         handles.append(Line2D([], [], marker="o", ls="", ms=9, mfc="none", mec=MUTED, mew=1.2,
-                              label="region not measured"))
+                              label="region(s) not measured, no peak in the rest" if combined
+                              else "region not measured"))
     if df["clipped"].any():
         handles.append(Line2D([], [], marker="s", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7,
                               label=f"square: ≥1 angle with {'S%d ' % sid if sid else ''}clipped (variance is a lower bound)"))
-    axes[0].legend(handles=handles, loc="upper left", frameon=False, fontsize=fs(8.5), labelcolor=INK)
+    leg_kw = dict(frameon=False, fontsize=fs(8.5), labelcolor=INK)
+    if envelopes:
+        axes[-1].legend(handles=handles + envelope_handles(envelopes), loc="upper left",
+                        bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0, **leg_kw)
+    else:
+        axes[0].legend(handles=handles, loc="upper left", **leg_kw)
     if not args.no_labels:
         place_labels(fig, axes[0])
     name = "design_space_flag_" + "_".join(regions) + (f"_S{sid}" if sid else "") + \
-        ("_fullonly" if args.full_only else "")
+        ("_fullonly" if args.full_only else "") + ("_env" if envelopes else "")
     png = out / f"{name}.png"
     fig.savefig(png, dpi=args.dpi, facecolor="none" if args.transparent else SURFACE, transparent=args.transparent)
     plt.close(fig)
 
-    cols = ["run_name", "reynolds_number", "cauchy_edgewise"] + \
-        [f"{kind}_{r}" for r in regions for kind in ("flag", "ratio", "max", "angle")] + \
+    src = list(combined) or regions
+    cols = ["run_name", "reynolds_number", "cauchy_edgewise"] + (["flag_any"] if combined else []) + \
+        [f"{kind}_{r}" for r in src for kind in ("flag", "ratio", "max", "angle")] + \
         ["n_peak_regions", "baseline", "full_sweep", "n_accel_clipped"]
     table = df.sort_values(["reynolds_number", "cauchy_edgewise"])[[c for c in cols if c in df.columns]]
-    tpath = out / (f"design_space_flag_table_S{sid}.csv" if sid else "design_space_flag_table.csv")
+    tpath = out / ("design_space_flag_table" + ("_any" if combined else "") + (f"_S{sid}" if sid else "")
+                   + ("_env" if envelopes else "") + ".csv")
     table.to_csv(tpath, index=False)
-    show = ["run_name"] + [f"flag_{r}" for r in regions] + [f"ratio_{r}" for r in regions]
+    show = ["run_name"] + (["flag_any"] if combined else []) + [f"flag_{r}" for r in src] + \
+        [f"ratio_{r}" for r in src]
     print(table[[c for c in show if c in table.columns]].to_string(index=False, float_format=lambda v: f"{v:.3g}"))
     print(f"\nWrote {png}\n      {tpath}")
 
@@ -398,7 +538,10 @@ def main():
     ap.add_argument("--panels", default="max,p90",
                     help="comma-separated: max, p90, excess, width (default max,p90)")
     ap.add_argument("--flag", nargs="+", metavar="REGION",
-                    help="plot the peak flag of these regions (e.g. 170 or r170; 'all') instead of the metric panels")
+                    help="plot the peak flag of these regions (e.g. 170 or r170; 'all') instead of the metric "
+                         "panels; 'any' = one panel, colored if any region (all, or the ones listed after it) peaks")
+    ap.add_argument("--envelope", nargs="*", metavar="NAME",
+                    help=f"shade operating envelopes from ENVELOPES ({', '.join(ENVELOPES)}); no names = all")
     ap.add_argument("--p90", choices=["count", "weighted"], default="count")
     ap.add_argument("--cbar", choices=["log", "linear"], default="log")
     ap.add_argument("--separate-cbars", action="store_true")
@@ -442,11 +585,26 @@ def main():
             raise SystemExit(f"{mpath} not found; run:  {hint}  (or pass --metrics)")
         df = merge_metrics(df, mpath)
 
-    regions = []
+    envelopes = []
+    if args.envelope is not None:
+        envelopes = list(args.envelope) or list(ENVELOPES)
+        bad_env = [e for e in envelopes if e not in ENVELOPES]
+        if bad_env:
+            raise SystemExit(f"--envelope {bad_env}: not in ENVELOPES {list(ENVELOPES)}")
+        if not {"density_kg_m3", "velocity_m_s"} <= set(df.columns):
+            raise SystemExit(f"--envelope needs density_kg_m3 and velocity_m_s in {src}")
+        df = rescale_points(df, POINT_ENVELOPE)
+
+    regions, combined = [], []
     if args.flag:
-        regions = pick_regions(df, args.flag, mpath)
+        want = list(args.flag)
+        is_any = want[0].lower() == "any"
+        regions = pick_regions(df, want[1:] or ["all"], mpath) if is_any else pick_regions(df, want, mpath)
         for r in regions:
             df[f"flag_{r}"] = as_flag(df[f"flag_{r}"])
+        if is_any:
+            combined, regions = regions, ["any"]
+            df["flag_any"] = any_flag(df, combined)
 
     if args.full_only:
         keep = df["full_sweep"] == True                                              # noqa: E712
@@ -476,7 +634,7 @@ def main():
         titles["width"] = f"Vibrating width (variance > {k:g} × baseline)" + (f" (S{sid})" if sid else "")
 
     if regions:
-        flag_figure(df, regions, sid, args, out)
+        flag_figure(df, regions, sid, args, out, combined=combined, envelopes=envelopes)
         return
 
     # panels of the same kind (max/p90) share one norm and colorbar unless --separate-cbars
@@ -494,7 +652,7 @@ def main():
     axes = list(axes[0])
     for i, (ax, p) in enumerate(zip(axes, panels)):
         draw(ax, df, METRICS[p]["col"], titles[p], norm_of[p], labels=(not args.no_labels and i == 0),
-             ylabel=(i == 0), partial_ring=METRICS[p]["kind"] in ("excess", "width"))
+             ylabel=(i == 0), partial_ring=METRICS[p]["kind"] in ("excess", "width"), envelopes=envelopes)
 
     for key, ps in groups.items():
         axs = [axes[panels.index(p)] for p in ps]
@@ -513,7 +671,8 @@ def main():
             and (df["full_sweep"] == False).any():                                   # noqa: E712
         handles.append(Line2D([], [], marker="o", ls="", ms=11, mfc="none", mec=MUTED, mew=1.0,
                               label="partial sweep (value is a lower bound)"))
-    axes[0].legend(handles=handles, loc="upper left", frameon=False, fontsize=fs(8.5), labelcolor=INK)
+    axes[0].legend(handles=handles + envelope_handles(envelopes), loc="upper left", frameon=False,
+                   fontsize=fs(8.5), labelcolor=INK)
 
     if not args.no_labels:
         place_labels(fig, axes[0])
@@ -529,6 +688,8 @@ def main():
         name += "_fullonly"
     if args.cbar == "linear":
         name += "_linear"
+    if envelopes:
+        name += "_env"
     png = out / f"{name}.png"
     fig.savefig(png, dpi=args.dpi, facecolor="none" if args.transparent else SURFACE, transparent=args.transparent)
     plt.close(fig)
