@@ -54,6 +54,7 @@ Options
     --colors {auto,csv} envelope colours: auto (default) = cyan-to-violet for tunnel rows ordered by EI,
                         gold-to-dark-teal for full-scale rows ordered by blade length, plus a different outline
                         dash pattern per row; csv = the color column
+    --title / --no-title  show or hide the panel titles (default: shown)
     --circles           draw every run as a circle, even runs with a clipped angle (no square marker)
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
@@ -161,6 +162,7 @@ GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)", sort="EI",
           "other": dict(title="Other", sort="L", cmap=["#bdbdbd", "#525252"])}
 EDGE_STYLES = ["-", "--", "-.", ":", (0, (5, 1.5, 1, 1.5, 1, 1.5))]
 CLIP_MARKER = "s"       # marker of runs with a clipped angle; --circles makes it "o"
+SHOW_TITLE = True       # --no-title hides the panel titles
 ENVELOPES = {}          # filled by load_envelopes()
 POINT_ENVELOPE = None   # name of the row with points = 1
 # Chord that extract_run_summary.py used for reynolds_number (its DEFAULTS chord_avg_m). Viscosity is not
@@ -500,7 +502,8 @@ def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=Fal
         ax.set_xticklabels([f"{t:,.0f}" for t in ticks])
     ax.minorticks_off()
     ax.tick_params(labelleft=True)
-    ax.set_title(title, loc="left", fontsize=fs(11), color=INK)
+    if SHOW_TITLE:
+        ax.set_title(title, loc="left", fontsize=fs(11), color=INK)
     ax.set_facecolor(SURFACE)
     ax.grid(True, which="major", color=GRID, linewidth=0.8, zorder=0)
     ax.set_axisbelow(True)
@@ -648,6 +651,8 @@ def main():
     ap.add_argument("--colors", choices=["auto", "csv"], default="auto",
                     help="envelope colours: auto = blue family for tunnel rows, green for full scale (default); "
                          "csv = the color column of the envelope file")
+    ap.add_argument("--title", action=argparse.BooleanOptionalAction, default=True,
+                    help="panel titles (default on); --no-title hides them")
     ap.add_argument("--circles", action="store_true",
                     help="draw every run as a circle (no square marker for runs with a clipped angle)")
     ap.add_argument("--envelope-file", default=str(ENVELOPE_FILE),
@@ -662,8 +667,9 @@ def main():
     ap.set_defaults(transparent=False)          # this script: opaque background unless --transparent
     args = ap.parse_args()
     args.no_labels = not args.labels
+    global CLIP_MARKER, SHOW_TITLE
+    SHOW_TITLE = args.title
     if args.circles:
-        global CLIP_MARKER
         CLIP_MARKER = "o"
     apply_style(args)
 
