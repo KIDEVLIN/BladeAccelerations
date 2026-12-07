@@ -64,6 +64,9 @@ Options
                         the PNG is cropped to fit, so only the canvas around the box changes.
     --xlim MIN MAX      Re axis range, e.g. --xlim 1e4 1e7 (default: fit the points and envelopes)
     --ylim MIN MAX      Ca_e axis range, e.g. --ylim 1e-2 1e3 (log axes, so both values must be > 0)
+    --black-points      one panel showing only WHERE runs were taken: every run is a black point, with no
+                        vibration flag or metric colouring and no colorbar (overrides --flag / --panels; works
+                        with --envelope, --circles, --no-legend, ...). Output: design_space_points[...].png
     --circles           draw every run as a circle, even runs with a clipped angle (no square marker)
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
@@ -455,8 +458,22 @@ def condition_labels(df):
 # Drawing
 # --------------------------------------------------
 
+def draw_plain(ax, df, size=150):
+    """--black-points: every run as a plain black marker, no vibration information."""
+    for clipped, marker in ((False, "o"), (True, CLIP_MARKER)):
+        d = df[df["clipped"] == clipped]
+        if len(d):
+            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor=INK, marker=marker, s=size,
+                       edgecolor=SURFACE, linewidth=1.6, zorder=4)
+            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor="none", marker=marker,
+                       s=size + 55, edgecolor=INK, linewidth=0.7, zorder=2)
+
+
 def draw_flags(ax, df, col, size=150):
     """Categorical markers: peak (orange), no peak (grey), region not measured (hollow, dashed)."""
+    if col == "flag_tested":
+        draw_plain(ax, df, size)
+        return
     f = df[col]
     for clipped, marker in ((False, "o"), (True, CLIP_MARKER)):
         sel = (df["clipped"] == clipped).to_numpy()
@@ -616,6 +633,10 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
     n = len(regions)
     fig, axes, _, anchor = fixed_axes(n, args)
     for i, (ax, r) in enumerate(zip(axes, regions)):
+        if r == "tested":
+            draw(ax, df, "flag_tested", "Tested conditions" + f"\n{len(df)} runs", None,
+                 labels=(not args.no_labels and i == 0), ylabel=(i == 0), flag=True, envelopes=envelopes)
+            continue
         f = df[f"flag_{r}"]
         nt, nf, nu = int(f.eq(True).sum()), int(f.eq(False).sum()), int(f.isna().sum())
         if r == "any":
@@ -631,13 +652,16 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
             + f"\n{nt} of {nt + nf} measured runs flagged" + (f", {nu} {unmeasured}" if nu else "")
         draw(ax, df, f"flag_{r}", title, None, labels=(not args.no_labels and i == 0), ylabel=(i == 0), flag=True,
              envelopes=envelopes)
-    handles = [
-        Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_TRUE, mec=INK, mew=0.7,
-               label="peak in at least one region" if combined else "peak"),
-        Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_FALSE, mec=INK, mew=0.7,
-               label="no peak in any region" if combined else "no peak"),
-    ]
-    if any(df[f"flag_{r}"].isna().any() for r in regions):
+    if regions == ["tested"]:
+        handles = [Line2D([], [], marker="o", ls="", ms=9, mfc=INK, mec=INK, mew=0.7, label="tested condition")]
+    else:
+        handles = [
+            Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_TRUE, mec=INK, mew=0.7,
+                   label="peak in at least one region" if combined else "peak"),
+            Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_FALSE, mec=INK, mew=0.7,
+                   label="no peak in any region" if combined else "no peak"),
+        ]
+    if regions != ["tested"] and any(df[f"flag_{r}"].isna().any() for r in regions):
         handles.append(Line2D([], [], marker="o", ls="", ms=9, mfc="none", mec=MUTED, mew=1.2,
                               label="region(s) not measured, no peak in the rest" if combined
                               else "region not measured"))
@@ -654,11 +678,15 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
         axes[0].legend(handles=handles, loc="upper left", **leg_kw)
     if not args.no_labels:
         place_labels(fig, axes[0])
-    name = "design_space_flag_" + "_".join(regions) + (f"_S{sid}" if sid else "") + \
+    name = ("design_space_points" if regions == ["tested"] else "design_space_flag_" + "_".join(regions)) + \
+        (f"_S{sid}" if sid else "") + \
         ("_fullonly" if args.full_only else "") + ("_env" if envelopes else "")
     png = out / f"{name}.png"
     save_fixed(fig, png, args)
     plt.close(fig)
+    if regions == ["tested"]:
+        print(f"Wrote {png}")
+        return
 
     src = list(combined) or regions
     cols = ["run_name", "reynolds_number", "cauchy_edgewise"] + (["flag_any"] if combined else []) + \
@@ -715,6 +743,9 @@ def main():
                     help="draw the legend (default) or --no-legend")
     ap.add_argument("--title", action=argparse.BooleanOptionalAction, default=True,
                     help="panel titles (default on); --no-title hides them")
+    ap.add_argument("--black-points", action="store_true",
+                    help="one panel with every run as a plain black point (no vibration colouring, no colorbar); "
+                         "overrides --flag and --panels")
     ap.add_argument("--circles", action="store_true",
                     help="draw every run as a circle (no square marker for runs with a clipped angle)")
     ap.add_argument("--envelope-file", default=str(ENVELOPE_FILE),
@@ -834,6 +865,9 @@ def main():
         k = (df["threshold"] / df["baseline"]).median()
         titles["width"] = f"Vibrating width (variance > {k:g} × baseline)" + (f" (S{sid})" if sid else "")
 
+    if args.black_points:
+        flag_figure(df, ["tested"], sid, args, out, envelopes=envelopes)
+        return
     if regions:
         flag_figure(df, regions, sid, args, out, combined=combined, envelopes=envelopes)
         return
