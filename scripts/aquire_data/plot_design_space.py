@@ -67,6 +67,9 @@ Options
     --black-points      one panel showing only WHERE runs were taken: every run is a black point, with no
                         vibration flag or metric colouring and no colorbar (overrides --flag / --panels; works
                         with --envelope, --circles, --no-legend, ...). Output: design_space_points[...].png
+    --marker-size AREA  marker area in points^2 (default 150; area, so 75 = half the area, ~0.7x the width)
+    --outline / --no-outline  white ring and thin dark outer ring around each marker (default), or plain
+                        filled markers (the light grey "no peak" points are then fainter on the background)
     --circles           draw every run as a circle, even runs with a clipped angle (no square marker)
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
@@ -176,6 +179,8 @@ GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)",
 EDGE_STYLES = ["-", "--", "-.", ":", (0, (5, 1.5, 1, 1.5, 1, 1.5))]
 CLIP_MARKER = "s"       # marker of runs with a clipped angle; --circles makes it "o"
 SHOW_TITLE = True       # --no-title hides the panel titles
+MARKER_SIZE = 150.0     # --marker-size: scatter marker area in points^2
+OUTLINE = True          # --no-outline: plain filled markers, no white ring and dark outer ring
 XLIM = YLIM = None      # --xlim / --ylim (MIN MAX) override the automatic axis ranges
 # Re / Ca_e definitions used for the points and the axis labels. "env" (whenever the envelope file can be read):
 # the points=1 row's c, L and EI, the same as the shaded envelopes, with or without --envelope.
@@ -458,15 +463,29 @@ def condition_labels(df):
 # Drawing
 # --------------------------------------------------
 
+def dot(ax, d, marker, z, **kw):
+    """One set of run markers: filled, plus (unless --no-outline) a white ring and a thin dark outer ring
+    that keep pale colours visible. kw is facecolor=... or c=..., cmap=..., norm=..."""
+    x, y = d["reynolds_number"], d["cauchy_edgewise"]
+    if OUTLINE:
+        ax.scatter(x, y, marker=marker, s=MARKER_SIZE, edgecolor=SURFACE, linewidth=1.6, zorder=z, **kw)
+        ax.scatter(x, y, facecolor="none", marker=marker, s=MARKER_SIZE * 1.37, edgecolor=INK, linewidth=0.7,
+                   zorder=2)
+    else:
+        ax.scatter(x, y, marker=marker, s=MARKER_SIZE, edgecolor="none", linewidth=0, zorder=z, **kw)
+
+
+def legend_ms():
+    """Legend marker size (points) matching MARKER_SIZE (area, points^2); 9 at the default 150."""
+    return 9.0 * np.sqrt(MARKER_SIZE / 150.0)
+
+
 def draw_plain(ax, df, size=150):
     """--black-points: every run as a plain black marker, no vibration information."""
     for clipped, marker in ((False, "o"), (True, CLIP_MARKER)):
         d = df[df["clipped"] == clipped]
         if len(d):
-            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor=INK, marker=marker, s=size,
-                       edgecolor=SURFACE, linewidth=1.6, zorder=4)
-            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor="none", marker=marker,
-                       s=size + 55, edgecolor=INK, linewidth=0.7, zorder=2)
+            dot(ax, d, marker, 4, facecolor=INK)
 
 
 def draw_flags(ax, df, col, size=150):
@@ -480,13 +499,10 @@ def draw_flags(ax, df, col, size=150):
         for mask, fc in ((f.eq(False), FLAG_FALSE), (f.eq(True), FLAG_TRUE)):      # peak drawn on top
             d = df[sel & mask.fillna(False).to_numpy(bool)]
             if len(d):
-                ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor=fc, marker=marker, s=size,
-                           edgecolor=SURFACE, linewidth=1.6, zorder=3 if fc == FLAG_FALSE else 4)
-                ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor="none", marker=marker,
-                           s=size + 55, edgecolor=INK, linewidth=0.7, zorder=2)
+                dot(ax, d, marker, 3 if fc == FLAG_FALSE else 4, facecolor=fc)
         d = df[sel & f.isna().to_numpy(bool)]
         if len(d):
-            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor="none", marker=marker, s=size + 30,
+            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor="none", marker=marker, s=MARKER_SIZE * 1.2,
                        edgecolor=MUTED, linewidth=1.2, linestyle=(0, (2.5, 2)), zorder=3)
 
 
@@ -499,17 +515,12 @@ def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=Fal
     for clipped, marker, size in (() if flag else ((False, "o", 150), (True, CLIP_MARKER, 150))):
         d = df[(df["clipped"] == clipped)].dropna(subset=[metric])
         if len(d):
-            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], c=d[metric], cmap=CMAP,
-                       norm=norm, marker=marker, s=size, edgecolor=SURFACE, linewidth=1.6,
-                       zorder=3)
-            # thin dark outline under the surface-colored ring keeps pale points visible
-            ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor="none",
-                       marker=marker, s=size + 55, edgecolor=INK, linewidth=0.7, zorder=2)
+            dot(ax, d, marker, 3, c=d[metric], cmap=CMAP, norm=norm)
     if partial_ring and "full_sweep" in df.columns:
         d = df[df["full_sweep"] == False].dropna(subset=[metric])          # noqa: E712
         if len(d):
             ax.scatter(d["reynolds_number"], d["cauchy_edgewise"], facecolor="none", marker="o",
-                       s=420, edgecolor=MUTED, linewidth=1.0, linestyle=(0, (2.5, 2)), zorder=2)
+                       s=MARKER_SIZE * 2.8, edgecolor=MUTED, linewidth=1.0, linestyle=(0, (2.5, 2)), zorder=2)
     ax._label_specs = condition_labels(df) if labels else []
     ax._points = df[["reynolds_number", "cauchy_edgewise"]].to_numpy()
     ax.set_xscale("log")
@@ -653,20 +664,20 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
         draw(ax, df, f"flag_{r}", title, None, labels=(not args.no_labels and i == 0), ylabel=(i == 0), flag=True,
              envelopes=envelopes)
     if regions == ["tested"]:
-        handles = [Line2D([], [], marker="o", ls="", ms=9, mfc=INK, mec=INK, mew=0.7, label="tested condition")]
+        handles = [Line2D([], [], marker="o", ls="", ms=legend_ms(), mfc=INK, mec=INK if OUTLINE else "none", mew=0.7, label="tested condition")]
     else:
         handles = [
-            Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_TRUE, mec=INK, mew=0.7,
+            Line2D([], [], marker="o", ls="", ms=legend_ms(), mfc=FLAG_TRUE, mec=INK if OUTLINE else "none", mew=0.7,
                    label="peak in at least one region" if combined else "peak"),
-            Line2D([], [], marker="o", ls="", ms=9, mfc=FLAG_FALSE, mec=INK, mew=0.7,
+            Line2D([], [], marker="o", ls="", ms=legend_ms(), mfc=FLAG_FALSE, mec=INK if OUTLINE else "none", mew=0.7,
                    label="no peak in any region" if combined else "no peak"),
         ]
     if regions != ["tested"] and any(df[f"flag_{r}"].isna().any() for r in regions):
-        handles.append(Line2D([], [], marker="o", ls="", ms=9, mfc="none", mec=MUTED, mew=1.2,
+        handles.append(Line2D([], [], marker="o", ls="", ms=legend_ms(), mfc="none", mec=MUTED, mew=1.2,
                               label="region(s) not measured, no peak in the rest" if combined
                               else "region not measured"))
     if df["clipped"].any() and CLIP_MARKER != "o":
-        handles.append(Line2D([], [], marker="s", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7,
+        handles.append(Line2D([], [], marker="s", ls="", ms=legend_ms(), mfc="#bdbdb8", mec=INK if OUTLINE else "none", mew=0.7,
                               label=f"square: ≥1 angle with {'S%d ' % sid if sid else ''}clipped (variance is a lower bound)"))
     leg_kw = dict(frameon=False, fontsize=fs(8.5), labelcolor=INK)
     if not args.legend:
@@ -746,6 +757,10 @@ def main():
     ap.add_argument("--black-points", action="store_true",
                     help="one panel with every run as a plain black point (no vibration colouring, no colorbar); "
                          "overrides --flag and --panels")
+    ap.add_argument("--marker-size", type=float, default=150.0, metavar="AREA",
+                    help="marker area in points^2 (default 150; e.g. 60 for smaller points)")
+    ap.add_argument("--outline", action=argparse.BooleanOptionalAction, default=True,
+                    help="white ring + dark outer ring around each marker (default); --no-outline = plain filled")
     ap.add_argument("--circles", action="store_true",
                     help="draw every run as a circle (no square marker for runs with a clipped angle)")
     ap.add_argument("--envelope-file", default=str(ENVELOPE_FILE),
@@ -760,8 +775,11 @@ def main():
     ap.set_defaults(transparent=False)          # this script: opaque background unless --transparent
     args = ap.parse_args()
     args.no_labels = not args.labels
-    global CLIP_MARKER, SHOW_TITLE
+    global CLIP_MARKER, SHOW_TITLE, MARKER_SIZE, OUTLINE
     SHOW_TITLE = args.title
+    if args.marker_size <= 0:
+        raise SystemExit("--marker-size must be > 0")
+    MARKER_SIZE, OUTLINE = args.marker_size, args.outline
     global XLIM, YLIM
     for name, lim in (("--xlim", args.xlim), ("--ylim", args.ylim)):
         if lim and not (0 < lim[0] < lim[1]):
@@ -896,13 +914,13 @@ def main():
         cb.ax.tick_params(colors=MUTED, which="both")
 
     handles = [
-        Line2D([], [], marker="o", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7, label="no clipped angles"),
-        Line2D([], [], marker="s", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7,
+        Line2D([], [], marker="o", ls="", ms=legend_ms(), mfc="#bdbdb8", mec=INK if OUTLINE else "none", mew=0.7, label="no clipped angles"),
+        Line2D([], [], marker="s", ls="", ms=legend_ms(), mfc="#bdbdb8", mec=INK if OUTLINE else "none", mew=0.7,
                label=(f"≥1 angle with S{sid} clipped" if sid else "≥1 clipped angle") + " (value is a lower bound)"),
     ] if CLIP_MARKER != "o" else []
     if any(METRICS[p]["kind"] in ("excess", "width") for p in panels) and "full_sweep" in df.columns \
             and (df["full_sweep"] == False).any():                                   # noqa: E712
-        handles.append(Line2D([], [], marker="o", ls="", ms=11, mfc="none", mec=MUTED, mew=1.0,
+        handles.append(Line2D([], [], marker="o", ls="", ms=legend_ms() * 1.2, mfc="none", mec=MUTED, mew=1.0,
                               label="partial sweep (value is a lower bound)"))
     if args.legend and envelopes:
         legend_with_groups(axes[0], handles, envelopes, loc="upper left", bbox_to_anchor=anchor,
