@@ -51,9 +51,9 @@ Options
     --envelope-file PATH  another envelope csv (default envelopes.csv next to this script)
                         Optional csv column "group" (tunnel or full) sorts the legend into sections; without it
                         the group comes from the label ("Tunnel ..." / "Full-scale ...").
-    --colors {auto,csv} envelope colours: auto (default) = cyan-to-violet for tunnel rows ordered by EI,
-                        gold-to-dark-teal for full-scale rows ordered by blade length, plus a different outline
-                        dash pattern per row; csv = the color column
+    --colors {auto,csv} envelope colours: auto (default) = a fixed palette per group (cool colours for tunnel
+                        rows, gold/green for full scale) handed out in csv row order, plus a dash pattern per
+                        row, so a row keeps its colour whatever else is plotted; csv = the color column
     --title / --no-title  show or hide the panel titles (default: shown)
     --xlim MIN MAX      Re axis range, e.g. --xlim 1e4 1e7 (default: fit the points and envelopes)
     --ylim MIN MAX      Ca_e axis range, e.g. --ylim 1e-2 1e3 (log axes, so both values must be > 0)
@@ -154,14 +154,15 @@ FROM_METRICS = ["excess_mean_full", "vibrating_width_deg", "nvar_p90_weighted", 
 ENVELOPE_FILE = Path(__file__).resolve().parent / "envelopes.csv"
 # Optional csv column "group": tunnel or full (inferred from a label starting "Tunnel" / "Full-scale" if absent).
 # Legend order, headings and (with --colors auto, the default) one colour family per group:
-#   tunnel rows run cyan -> blue -> violet with increasing EI (softest material first),
-#   full-scale rows run gold -> olive -> green -> dark teal with increasing blade length L.
-# Within a group the outlines also cycle through dash patterns (EDGE_STYLES) so neighbours differ by more than hue.
-GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)", sort="EI",
-                         cmap=["#17becf", "#1f78b4", "#5e3c99", "#2d004b"]),
-          "full": dict(title="Full scale, parked", sort="L",
-                       cmap=["#bfa600", "#7a9a01", "#1b9e77", "#00443a"]),
-          "other": dict(title="Other", sort="L", cmap=["#bdbdbd", "#525252"])}
+#   colours are taken from the group's fixed palette in csv row order: the 1st tunnel row is always the
+#   1st tunnel colour, the 2nd the 2nd, ... (cycling if there are more rows than colours). A row keeps its
+#   colour whichever other rows are shown; the legend also follows csv order.
+# Within a group the outlines also cycle through dash patterns (EDGE_STYLES), again in csv order.
+GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)",
+                         palette=["#17becf", "#1f78b4", "#7b4fbf", "#08306b", "#c994c7", "#4292c6"]),
+          "full": dict(title="Full scale, parked",
+                       palette=["#bfa600", "#7a9a01", "#1b9e77", "#00443a", "#66c2a4", "#8c6d1f"]),
+          "other": dict(title="Other", palette=["#7f7f7f", "#252525", "#bdbdbd"])}
 EDGE_STYLES = ["-", "--", "-.", ":", (0, (5, 1.5, 1, 1.5, 1, 1.5))]
 CLIP_MARKER = "s"       # marker of runs with a clipped angle; --circles makes it "o"
 SHOW_TITLE = True       # --no-title hides the panel titles
@@ -375,22 +376,18 @@ def draw_envelopes(ax, keys):
 
 
 def group_order(keys):
-    """Envelope names grouped (tunnel, full, other) and sorted within each group by EI or L."""
-    out = []
-    for g, spec in GROUPS.items():
-        ks = [k for k in keys if ENVELOPES[k]["group"] == g]
-        val = (lambda k: np.sqrt(np.prod(ENVELOPES[k]["EI"]))) if spec["sort"] == "EI" else (lambda k: ENVELOPES[k]["L"])
-        out.append((g, sorted(ks, key=val)))
+    """Envelope names grouped (tunnel, full, other), in csv row order within each group."""
+    out = [(g, [k for k in ENVELOPES if k in keys and ENVELOPES[k]["group"] == g]) for g in GROUPS]
     return [(g, ks) for g, ks in out if ks]
 
 
-def assign_colors(keys, mode):
-    """--colors auto: one sequential colour family per group; csv: the file's colors."""
-    for g, ks in group_order(keys):
-        cmap = matplotlib.colors.LinearSegmentedColormap.from_list(g, GROUPS[g]["cmap"])
-        pos = np.linspace(0.0, 1.0, len(ks)) if len(ks) > 1 else [0.5]
-        for i, (k, x) in enumerate(zip(ks, pos)):
-            ENVELOPES[k]["color"] = matplotlib.colors.to_hex(cmap(x)) if mode == "auto" else ENVELOPES[k]["color_csv"]
+def assign_colors(mode):
+    """--colors auto: the group's palette by csv row position within the group (all rows of the file, shown
+    or not, so a row's colour never depends on which others are plotted); csv: the file's colors."""
+    for g, ks in group_order(list(ENVELOPES)):
+        pal = GROUPS[g]["palette"]
+        for i, k in enumerate(ks):
+            ENVELOPES[k]["color"] = pal[i % len(pal)] if mode == "auto" else ENVELOPES[k]["color_csv"]
             ENVELOPES[k]["ls"] = EDGE_STYLES[i % len(EDGE_STYLES)]
 
 
@@ -727,7 +724,7 @@ def main():
     if args.envelope is not None:
         shown = load_envelopes(args.envelope_file)
         envelopes = list(args.envelope) or shown
-        assign_colors(list(ENVELOPES), args.colors)
+        assign_colors(args.colors)
         bad_env = [e for e in envelopes if e not in ENVELOPES]
         if bad_env:
             raise SystemExit(f"--envelope {bad_env}: not in {args.envelope_file} {list(ENVELOPES)}")
