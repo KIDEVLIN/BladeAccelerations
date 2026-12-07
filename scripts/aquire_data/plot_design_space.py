@@ -55,6 +55,8 @@ Options
                         gold-to-dark-teal for full-scale rows ordered by blade length, plus a different outline
                         dash pattern per row; csv = the color column
     --title / --no-title  show or hide the panel titles (default: shown)
+    --xlim MIN MAX      Re axis range, e.g. --xlim 1e4 1e7 (default: fit the points and envelopes)
+    --ylim MIN MAX      Ca_e axis range, e.g. --ylim 1e-2 1e3 (log axes, so both values must be > 0)
     --circles           draw every run as a circle, even runs with a clipped angle (no square marker)
     --p90 {count,weighted}
                         count (default): plain percentile, every measured angle counts equally
@@ -163,6 +165,7 @@ GROUPS = {"tunnel": dict(title="Wind tunnel (model blade)", sort="EI",
 EDGE_STYLES = ["-", "--", "-.", ":", (0, (5, 1.5, 1, 1.5, 1, 1.5))]
 CLIP_MARKER = "s"       # marker of runs with a clipped angle; --circles makes it "o"
 SHOW_TITLE = True       # --no-title hides the panel titles
+XLIM = YLIM = None      # --xlim / --ylim (MIN MAX) override the automatic axis ranges
 ENVELOPES = {}          # filled by load_envelopes()
 POINT_ENVELOPE = None   # name of the row with points = 1
 # Chord that extract_run_summary.py used for reynolds_number (its DEFAULTS chord_avg_m). Viscosity is not
@@ -500,6 +503,13 @@ def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=Fal
         ticks = [6e4, 1e5, 1.5e5, 2e5, 3e5]
         ax.set_xticks(ticks)
         ax.set_xticklabels([f"{t:,.0f}" for t in ticks])
+    if XLIM:
+        ax.set_xlim(*XLIM)
+        if not envelopes:                       # the fixed Re ticks only suit the default range
+            ax.xaxis.set_major_locator(matplotlib.ticker.LogLocator())
+            ax.xaxis.set_major_formatter(matplotlib.ticker.LogFormatterSciNotation())
+    if YLIM:
+        ax.set_ylim(*YLIM)
     ax.minorticks_off()
     ax.tick_params(labelleft=True)
     if SHOW_TITLE:
@@ -648,6 +658,10 @@ def main():
     ap.add_argument("--colors", choices=["auto", "csv"], default="auto",
                     help="envelope colours: auto = blue family for tunnel rows, green for full scale (default); "
                          "csv = the color column of the envelope file")
+    ap.add_argument("--xlim", nargs=2, type=float, metavar=("MIN", "MAX"),
+                    help="Reynolds-number axis range, e.g. --xlim 1e4 1e7 (default: automatic)")
+    ap.add_argument("--ylim", nargs=2, type=float, metavar=("MIN", "MAX"),
+                    help="Cauchy-number axis range, e.g. --ylim 1e-2 1e3 (default: automatic)")
     ap.add_argument("--title", action=argparse.BooleanOptionalAction, default=True,
                     help="panel titles (default on); --no-title hides them")
     ap.add_argument("--circles", action="store_true",
@@ -666,6 +680,11 @@ def main():
     args.no_labels = not args.labels
     global CLIP_MARKER, SHOW_TITLE
     SHOW_TITLE = args.title
+    global XLIM, YLIM
+    for name, lim in (("--xlim", args.xlim), ("--ylim", args.ylim)):
+        if lim and not (0 < lim[0] < lim[1]):
+            raise SystemExit(f"{name} needs 0 < MIN < MAX on the log axis, got {lim[0]:g} {lim[1]:g}")
+    XLIM, YLIM = args.xlim, args.ylim
     if args.circles:
         CLIP_MARKER = "o"
     apply_style(args)
