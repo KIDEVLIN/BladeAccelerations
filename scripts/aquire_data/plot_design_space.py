@@ -45,9 +45,12 @@ Options
     --envelope [NAME ...]
                         shade operating envelopes on any figure: full-scale parked turbine and the tunnel with
                         each blade material. Ranges live in envelopes.csv next to this script (one row per
-                        region; add rows to try materials). No names = every row with show = 1. The measured points are then recomputed with the POINT_ENVELOPE definitions
-                        (the row with points = 1: c and EI at 75% span, blade length L) so points and regions
-                        use the same Re and Ca_e; the axes widen to fit every region.
+                        region; add rows to try materials). No names = every row with show = 1; the axes
+                        widen to fit every region.
+                        The measured points ALWAYS use the envelope file's definitions (the row with points = 1:
+                        c and EI at 75% span, blade length L), with or without --envelope, so the values and the
+                        axis labels never change between the two. Only if envelopes.csv is missing are the Re and
+                        Ca_e stored in master_runs.csv plotted (average chord, span b, B_e), with a warning.
     --envelope-file PATH  another envelope csv (default envelopes.csv next to this script)
                         Optional csv column "group" (tunnel or full) sorts the legend into sections; without it
                         the group comes from the label ("Tunnel ..." / "Full-scale ...").
@@ -171,6 +174,12 @@ EDGE_STYLES = ["-", "--", "-.", ":", (0, (5, 1.5, 1, 1.5, 1, 1.5))]
 CLIP_MARKER = "s"       # marker of runs with a clipped angle; --circles makes it "o"
 SHOW_TITLE = True       # --no-title hides the panel titles
 XLIM = YLIM = None      # --xlim / --ylim (MIN MAX) override the automatic axis ranges
+# Re / Ca_e definitions used for the points and the axis labels. "env" (whenever the envelope file can be read):
+# the points=1 row's c, L and EI, the same as the shaded envelopes, with or without --envelope.
+# "extract": the values in master_runs.csv (only if the envelope file is missing).
+DEFS = "env"
+AXIS_LABELS = {"env": (r"$Re=\rho U c_{75}/\mu$", r"$Ca_e=\rho U^2 L^4/(EI)_{75}$"),
+               "extract": (r"$Re=\rho U \bar{c}/\mu$", r"$Ca_e=\rho U^2 b^4/B_e$")}
 ENVELOPES = {}          # filled by load_envelopes()
 POINT_ENVELOPE = None   # name of the row with points = 1
 # Chord that extract_run_summary.py used for reynolds_number (its DEFAULTS chord_avg_m). Viscosity is not
@@ -325,7 +334,7 @@ def rescale_points(df, key):
     ei = float(np.sqrt(e["EI"][0] * e["EI"][1]))
     df["reynolds_number"] = df["reynolds_number"] * e["c"] / EXTRACT_CHORD_M
     df["cauchy_edgewise"] = df["density_kg_m3"] * df["velocity_m_s"] ** 2 * e["L"] ** 4 / ei
-    print(f"--envelope: points recomputed with the '{key}' definitions (c = {e['c']:g} m, L = {e['L']:g} m, "
+    print(f"Points recomputed with the '{key}' definitions (c = {e['c']:g} m, L = {e['L']:g} m, "
           f"EI = {ei:g} N m^2; Re rescaled from the extracted chord {EXTRACT_CHORD_M:g} m)")
     return df
 
@@ -492,23 +501,22 @@ def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=Fal
         lp = np.vstack([np.log10(ax._points)] + [envelope_logpoints(ENVELOPES[k]) for k in envelopes])
         ax.set_xlim(10 ** lp[:, 0].min() / 1.6, 10 ** lp[:, 0].max() * 1.9)
         ax.set_ylim(10 ** lp[:, 1].min() / 1.8, 10 ** lp[:, 1].max() * 2.5)
-        ax.set_xlabel(r"$Re=\rho U c_{75}/\mu$", color=INK)
-        if ylabel:
-            ax.set_ylabel(r"$Ca_e=\rho U^2 L^4/(EI)_{75}$", color=INK)
     else:
         ax.set_xlim(df["reynolds_number"].min() / 1.25, df["reynolds_number"].max() * 1.9)
         ax.set_ylim(df["cauchy_edgewise"].min() / 1.5, df["cauchy_edgewise"].max() * 1.7)
-        ax.set_xlabel(r"$Re=\rho U \bar{c}/\mu$", color=INK)
-        if ylabel:
-            ax.set_ylabel(r"$Ca_e=\rho U^2 b^4/B_e$", color=INK)
-        ticks = [6e4, 1e5, 2e5, 3e5]
-        ax.set_xticks(ticks)
-        ax.set_xticklabels([f"{t:,.0f}" for t in ticks])
+    xl, yl = AXIS_LABELS[DEFS]
+    ax.set_xlabel(xl, color=INK)
+    if ylabel:
+        ax.set_ylabel(yl, color=INK)
     if XLIM:
         ax.set_xlim(*XLIM)
-        if not envelopes:                       # the fixed Re ticks only suit the default range
-            ax.xaxis.set_major_locator(matplotlib.ticker.LogLocator())
-            ax.xaxis.set_major_formatter(matplotlib.ticker.LogFormatterSciNotation())
+    lo, hi = ax.get_xlim()
+    if hi / lo < 100:                           # under two decades: label 1-2-(3-)5 steps, not just decades
+        steps = (1, 2, 3, 5) if hi / lo < 10 else (1, 2, 5)
+        ticks = [m * 10 ** e for e in range(int(np.floor(np.log10(lo))), int(np.ceil(np.log10(hi))) + 1)
+                 for m in steps if lo <= m * 10 ** e <= hi]
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([f"{t:,.0f}" for t in ticks])
     if YLIM:
         ax.set_ylim(*YLIM)
     ax.minorticks_off()
@@ -766,17 +774,27 @@ def main():
             raise SystemExit(f"{mpath} not found; run:  {hint}  (or pass --metrics)")
         df = merge_metrics(df, mpath)
 
+    # The points always use the envelope file's definitions (points=1 row), so the axis labels and the
+    # values are the same with and without --envelope.
+    global DEFS
     envelopes = []
-    if args.envelope is not None:
+    have_rho_u = {"density_kg_m3", "velocity_m_s"} <= set(df.columns)
+    if Path(args.envelope_file).exists() and have_rho_u:
         shown = load_envelopes(args.envelope_file)
-        envelopes = list(args.envelope) or shown
         assign_colors(args.colors)
+        df = rescale_points(df, POINT_ENVELOPE)
+        DEFS = "env"
+    else:
+        if args.envelope is not None:
+            raise SystemExit(f"--envelope needs {args.envelope_file} and density_kg_m3, velocity_m_s in {src}")
+        print(f"WARNING: {'no ' + args.envelope_file if have_rho_u else 'no density/velocity in ' + str(src)}; "
+              "plotting the Re and Ca_e stored in master_runs.csv (average chord, span b, B_e)")
+        DEFS = "extract"
+    if args.envelope is not None:
+        envelopes = list(args.envelope) or shown
         bad_env = [e for e in envelopes if e not in ENVELOPES]
         if bad_env:
             raise SystemExit(f"--envelope {bad_env}: not in {args.envelope_file} {list(ENVELOPES)}")
-        if not {"density_kg_m3", "velocity_m_s"} <= set(df.columns):
-            raise SystemExit(f"--envelope needs density_kg_m3 and velocity_m_s in {src}")
-        df = rescale_points(df, POINT_ENVELOPE)
 
     regions, combined = [], []
     if args.flag:
