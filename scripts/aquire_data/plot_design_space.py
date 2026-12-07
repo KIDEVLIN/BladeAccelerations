@@ -55,6 +55,10 @@ Options
                         rows, gold/green for full scale) handed out in csv row order, plus a dash pattern per
                         row, so a row keeps its colour whatever else is plotted; csv = the color column
     --title / --no-title  show or hide the panel titles (default: shown)
+    --legend / --no-legend  show or hide the legend (default: shown)
+    --axes-size W H     size of each plot box in inches (default 5.5 5.0). The box keeps exactly this size
+                        whether or not the legend, title or colorbar is drawn: they are placed outside it and
+                        the PNG is cropped to fit, so only the canvas around the box changes.
     --xlim MIN MAX      Re axis range, e.g. --xlim 1e4 1e7 (default: fit the points and envelopes)
     --ylim MIN MAX      Ca_e axis range, e.g. --ylim 1e-2 1e3 (log axes, so both values must be > 0)
     --circles           draw every run as a circle, even runs with a clipped angle (no square marker)
@@ -497,7 +501,7 @@ def draw(ax, df, metric, title, norm, labels=True, ylabel=True, partial_ring=Fal
         ax.set_xlabel(r"$Re=\rho U \bar{c}/\mu$", color=INK)
         if ylabel:
             ax.set_ylabel(r"$Ca_e=\rho U^2 b^4/B_e$", color=INK)
-        ticks = [6e4, 1e5, 1.5e5, 2e5, 3e5]
+        ticks = [6e4, 1e5, 2e5, 3e5]
         ax.set_xticks(ticks)
         ax.set_xticklabels([f"{t:,.0f}" for t in ticks])
     if XLIM:
@@ -561,13 +565,48 @@ def place_labels(fig, ax):
         placed.append(best)
 
 
+def fixed_axes(n, args, cbar_after=()):
+    """Figure whose plot boxes are exactly --axes-size inches, whatever else is drawn.
+
+    Panels sit side by side; a colorbar follows panel i if i is in cbar_after. Titles, legends and
+    labels go outside the boxes and the PNG is saved with bbox_inches="tight", so the canvas grows
+    to fit them but the plot area never changes. Returns (fig, axes, {i: colorbar_axes}, legend_anchor)
+    where legend_anchor is the figure-fraction point just right of everything, at the top of the boxes."""
+    W, H = args.axes_size
+    sc = fs(1.0)
+    left, bottom, top = 1.0 * sc, 0.8 * sc, 0.9 * sc
+    gap, cb_pad, cb_w, cb_lab = 0.85 * sc, 0.15, 0.2, 1.75 * sc
+    xs, cxs, x = [], {}, left
+    for i in range(n):
+        xs.append(x)
+        x += W
+        if i in cbar_after:
+            cxs[i] = x + cb_pad
+            x += cb_pad + cb_w + cb_lab
+        elif i < n - 1:
+            x += gap
+    fig_w, fig_h = x + 0.2, bottom + H + top
+    fig = plt.figure(figsize=(fig_w, fig_h), facecolor=SURFACE)
+    axes = []
+    for x0 in xs:
+        axes.append(fig.add_axes([x0 / fig_w, bottom / fig_h, W / fig_w, H / fig_h],
+                                 sharex=axes[0] if axes else None, sharey=axes[0] if axes else None))
+    caxes = {i: fig.add_axes([cx / fig_w, (bottom + 0.075 * H) / fig_h, cb_w / fig_w, 0.85 * H / fig_h])
+             for i, cx in cxs.items()}
+    anchor = ((x + 0.15) / fig_w, (bottom + H) / fig_h)
+    return fig, axes, caxes, anchor
+
+
+def save_fixed(fig, png, args):
+    fig.savefig(png, dpi=args.dpi, facecolor="none" if args.transparent else SURFACE, transparent=args.transparent,
+                bbox_inches="tight", pad_inches=0.12)
+
+
 def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
     """One design-space panel per region, points colored by that region's peak flag (no colorbar).
     regions == ["any"] with combined = the source regions draws one panel of the any-region flag."""
     n = len(regions)
-    fig, axes = plt.subplots(1, n, figsize=(6.6 * n + (4.2 if envelopes else 0.0), 6.4), sharex=True, sharey=True,
-                             facecolor=SURFACE, constrained_layout=True, squeeze=False)
-    axes = list(axes[0])
+    fig, axes, _, anchor = fixed_axes(n, args)
     for i, (ax, r) in enumerate(zip(axes, regions)):
         f = df[f"flag_{r}"]
         nt, nf, nu = int(f.eq(True).sum()), int(f.eq(False).sum()), int(f.isna().sum())
@@ -598,9 +637,11 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
         handles.append(Line2D([], [], marker="s", ls="", ms=9, mfc="#bdbdb8", mec=INK, mew=0.7,
                               label=f"square: ≥1 angle with {'S%d ' % sid if sid else ''}clipped (variance is a lower bound)"))
     leg_kw = dict(frameon=False, fontsize=fs(8.5), labelcolor=INK)
-    if envelopes:
-        legend_with_groups(axes[-1], handles, envelopes, loc="upper left",
-                           bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0, **leg_kw)
+    if not args.legend:
+        pass
+    elif envelopes:
+        legend_with_groups(axes[-1], handles, envelopes, loc="upper left", bbox_to_anchor=anchor,
+                           bbox_transform=fig.transFigure, borderaxespad=0.0, **leg_kw)
     else:
         axes[0].legend(handles=handles, loc="upper left", **leg_kw)
     if not args.no_labels:
@@ -608,7 +649,7 @@ def flag_figure(df, regions, sid, args, out, combined=(), envelopes=()):
     name = "design_space_flag_" + "_".join(regions) + (f"_S{sid}" if sid else "") + \
         ("_fullonly" if args.full_only else "") + ("_env" if envelopes else "")
     png = out / f"{name}.png"
-    fig.savefig(png, dpi=args.dpi, facecolor="none" if args.transparent else SURFACE, transparent=args.transparent)
+    save_fixed(fig, png, args)
     plt.close(fig)
 
     src = list(combined) or regions
@@ -659,6 +700,11 @@ def main():
                     help="Reynolds-number axis range, e.g. --xlim 1e4 1e7 (default: automatic)")
     ap.add_argument("--ylim", nargs=2, type=float, metavar=("MIN", "MAX"),
                     help="Cauchy-number axis range, e.g. --ylim 1e-2 1e3 (default: automatic)")
+    ap.add_argument("--axes-size", nargs=2, type=float, default=[5.5, 5.0], metavar=("W", "H"),
+                    help="size of each plot box in inches (default 5.5 5.0); fixed whatever legend, "
+                         "title or colorbar is drawn, so figures stay comparable")
+    ap.add_argument("--legend", action=argparse.BooleanOptionalAction, default=True,
+                    help="draw the legend (default) or --no-legend")
     ap.add_argument("--title", action=argparse.BooleanOptionalAction, default=True,
                     help="panel titles (default on); --no-title hides them")
     ap.add_argument("--circles", action="store_true",
@@ -784,17 +830,15 @@ def main():
     norm_of = {p: norms[key] for key, ps in groups.items() for p in ps}
 
     n = len(panels)
-    fig, axes = plt.subplots(1, n, figsize=(6.6 * n + 1.8 * len(groups), 6.4), sharex=True, sharey=True,
-                             facecolor=SURFACE, constrained_layout=True, squeeze=False)
-    axes = list(axes[0])
+    last_of = {key: max(panels.index(p) for p in ps) for key, ps in groups.items()}
+    fig, axes, caxes, anchor = fixed_axes(n, args, cbar_after=set(last_of.values()))
     for i, (ax, p) in enumerate(zip(axes, panels)):
         draw(ax, df, METRICS[p]["col"], titles[p], norm_of[p], labels=(not args.no_labels and i == 0),
              ylabel=(i == 0), partial_ring=METRICS[p]["kind"] in ("excess", "width"), envelopes=envelopes)
 
     for key, ps in groups.items():
-        axs = [axes[panels.index(p)] for p in ps]
         sm = plt.cm.ScalarMappable(norm=norms[key], cmap=CMAP)
-        cb = fig.colorbar(sm, ax=axs, shrink=0.85, pad=0.015)
+        cb = fig.colorbar(sm, cax=caxes[last_of[key]])
         cb.set_label(METRICS[ps[0]]["cbar"], color=INK)
         cb.outline.set_edgecolor(MUTED)
         cb.ax.tick_params(colors=MUTED, which="both")
@@ -808,7 +852,11 @@ def main():
             and (df["full_sweep"] == False).any():                                   # noqa: E712
         handles.append(Line2D([], [], marker="o", ls="", ms=11, mfc="none", mec=MUTED, mew=1.0,
                               label="partial sweep (value is a lower bound)"))
-    if handles or envelopes:
+    if args.legend and envelopes:
+        legend_with_groups(axes[0], handles, envelopes, loc="upper left", bbox_to_anchor=anchor,
+                           bbox_transform=fig.transFigure, borderaxespad=0.0, frameon=False,
+                           fontsize=fs(8.5), labelcolor=INK)
+    elif args.legend and handles:
         legend_with_groups(axes[0], handles, envelopes, loc="upper left", frameon=False,
                            fontsize=fs(8.5), labelcolor=INK)
 
@@ -829,7 +877,7 @@ def main():
     if envelopes:
         name += "_env"
     png = out / f"{name}.png"
-    fig.savefig(png, dpi=args.dpi, facecolor="none" if args.transparent else SURFACE, transparent=args.transparent)
+    save_fixed(fig, png, args)
     plt.close(fig)
 
     cols = ["run_name", "reynolds_number", "cauchy_edgewise", "nvar_max", "nvar_max_angle_deg",
