@@ -235,16 +235,16 @@ def masked_welch(x, slots, fs, nperseg=2048, noverlap=None, window="hann", min_c
     step = nperseg - (nperseg // 2 if noverlap is None else int(noverlap))
     w = get_window(window, nperseg)
     nf = nperseg // 2 + 1
-    acc = np.zeros((x.shape[1], nf))
-    used = 0
+    acc = np.zeros((x.shape[1], nf)) # initalize
+    used = 0 #counter
     for a in range(0, L - nperseg + 1, step):
-        m = mask[a:a + nperseg]
+        m = mask[a:a + nperseg]  
         if m.mean() < min_coverage:
             continue
-        seg = grid[a:a + nperseg]
-        mu = seg[m].mean(axis=0)
-        seg = (seg - mu) * m[:, None]
-        X = np.fft.rfft(seg * w[:, None], axis=0)
+        seg = grid[a:a + nperseg]  #makes grid of the segment
+        mu = seg[m].mean(axis=0)  
+        seg = (seg - mu) * m[:, None]  # subtract mean weighted by mask
+        X = np.fft.rfft(seg * w[:, None], axis=0)  
         p = (np.abs(X) ** 2).T / (fs * np.sum((w * m) ** 2))
         if nperseg % 2 == 0:
             p[:, 1:-1] *= 2
