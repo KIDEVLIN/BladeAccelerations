@@ -30,6 +30,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import pandas as pd
+
 from utils.run_loader import load_accel_csv, _discover_angle_files
 from utils import accel_timing as at
 
@@ -84,6 +86,7 @@ def main():
                     help="also use the first seconds (before the ring buffer overflowed), where the gap model does not hold")
     ap.add_argument("--out", default="Production_summaries/figures")
     ap.add_argument("--dpi", type=int, default=200)
+    ap.add_argument("--no-csv", action="store_true", help="do not write the CSV tables")
     args = ap.parse_args()
     if not 0 <= args.overlap < 1:
         raise SystemExit("--overlap must be in [0, 1)")
@@ -110,11 +113,15 @@ def main():
     ns = len(sensors)
 
     # ---------- acceleration vs time (full capture) ----------
+
     fig, axs = plt.subplots(3, ns, figsize=(4.2 * ns + 1.5, 7.5), sharex=True, sharey=True,
                             squeeze=False, constrained_layout=True)
+    ts_table = pd.DataFrame({"time_s": t_all, "batch_time_s": df["batch_time"].to_numpy(float),
+                             "slot": df["slot"].to_numpy(), "post_overflow": df["post_overflow"].to_numpy(bool)})
     for j, s in enumerate(sensors):
         xc = X[s] - X[s].mean(axis=0)
         for i, a in enumerate(AXES):
+            ts_table[f"s{s}_{a}_g"] = xc[:, i]          # exactly what is plotted: mean removed, in g
             ax = axs[i, j]
             ax.plot(t_all, xc[:, i], lw=0.4, color=COLORS[a])
             ax.axhline(0, color="k", lw=0.5, alpha=0.4)
@@ -129,9 +136,12 @@ def main():
     fig.suptitle(title + "   (dashed: ring buffer overflowed, gap-aware timing valid after)", x=0.01, ha="left", fontsize=10)
     p1 = out / f"{base}_acceleration.png"
     fig.savefig(p1, dpi=args.dpi)
+    if not args.no_csv:
+        ts_table.to_csv(p1.with_suffix(".csv"), index=False, float_format="%.6g")
     plt.close(fig)
 
     # ---------- Lomb-Scargle spectrogram ----------
+  # ---------- Lomb-Scargle spectrogram ----------
     m = df["post_overflow"].to_numpy(bool) if not args.include_pre_overflow else np.ones(len(df), bool)
     if m.sum() < 100:
         raise SystemExit("Too few post-overflow samples; use --include-pre-overflow")
@@ -140,7 +150,18 @@ def main():
     spec = {}
     for s in sensors:
         tc, P = lomb_spectrogram(t, X[s][m], fs, freqs, args.win, args.overlap)
-        spec[s] = P
+        spec[s] = P                                                  # (3 axes, nf, nt)
+
+    # ---- CSV of exactly the PSD values that are drawn (wide: one row per frequency) ----
+    p2_csv = out / f"{base}_spectrogram.csv"
+    if not args.no_csv:
+        cols = {"freq_hz": freqs}
+        for s in sensors:
+            for i, a in enumerate(AXES):
+                for k, tk in enumerate(tc):
+                    cols[f"s{s}_{a}@{tk:.3f}s"] = spec[s][i][:, k]
+        pd.DataFrame(cols).to_csv(p2_csv, index=False, float_format="%.4g")
+
     allP = np.concatenate([P.ravel() for P in spec.values()])
     allP = allP[allP > 0]
     norm = LogNorm(np.percentile(allP, 1), np.percentile(allP, 99.9))   # one colour scale for everything
@@ -162,7 +183,7 @@ def main():
     p2 = out / f"{base}_spectrogram.png"
     fig.savefig(p2, dpi=args.dpi)
     plt.close(fig)
-    print(f"Wrote {p1}\n      {p2}")
+    print(f"Wrote {p1}\n      {p2}" + ("" if args.no_csv else "\n      + matching .csv tables"))
 
 
 if __name__ == "__main__":
