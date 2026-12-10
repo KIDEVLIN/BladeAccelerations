@@ -88,7 +88,7 @@ _MG_PER_LSB_RE = re.compile(r"([0-9.]+)\s*mg/LSB")
 _ODR_RE = re.compile(r"ODR=(\d+)\s*Hz")
 _ENCODER_ABS_RE = re.compile(r"start_time_perf_counter=([0-9.eE+\-]+)")
 _ANGLE_FILENAME_RE = re.compile(r"angle_([+\-]?\d+\.\d+)deg\.csv$")
-
+DEFAULT_SENSOR_FS_HZ = 1493.0
 
 def _read_header_t_start(path):
     """Reads the '# ... t_start_perf_counter=<value>' comment line that
@@ -164,10 +164,10 @@ def load_accel_csv(path, timing="gap_aware", fs=None, lag=None):
             fs = _at.SENSOR_FS_HZ
             with open(path) as fh:
                 m = _ODR_RE.search(fh.readline())
-            if m and int(m.group(1)) != 1600:
+            if m and int(m.group(1)) != DEFAULT_SENSOR_FS_HZ:
                 # SENSOR_FS_HZ was measured at ODR=1600; assume the oscillator error scales
                 # (unverified: measure other ODRs with check_accel_timing.py)
-                fs = _at.SENSOR_FS_HZ * int(m.group(1)) / 1600.0
+                fs = _at.SENSOR_FS_HZ * int(m.group(1)) / DEFAULT_SENSOR_FS_HZ
         lag = _at.BLOCK_LAG if lag is None else lag
         bt = df["batch_time"].to_numpy(dtype=float)
         t, slots, info = _at.gap_aware_times(bt, fs, lag)
